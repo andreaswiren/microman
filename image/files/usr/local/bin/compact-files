@@ -1,0 +1,219 @@
+#!/usr/bin/python3
+"""File operations for the file panel in the window.
+
+Reads one JSON request and prints one ASCII JSON answer: {"ok": ...} or
+{"error": "..."}. Runs as the desktop's user, never as root, so it can do what
+that user can. app/src/files.rs does the same for folders on the Windows side.
+"""
+import base64
+import json
+import os
+import shutil
+import stat
+import sys
+import time
+import urllib.parse
+
+MOST = 2000  # entries of one folder
+LARGEST = 1 << 20  # bytes of a file to edit
+HOME = os.path.expanduser("~")
+TRASH = HOME + "/.local/share/Trash"
+
+
+class Wrong(Exception):
+    pass
+
+
+def name_ok(name):
+    if not name or name in (".", "..") or "/" in name or "\0" in name or len(name.encode()) > 255:
+        raise Wrong("this name cannot be used")
+    return name
+
+
+def path_ok(path):
+    if not path.startswith("/") or ".." in path.split("/"):
+        raise Wrong("this is not a full path")
+    return os.path.normpath(path)
+
+
+def movable(path):
+    path = path_ok(path)
+    if path in ("/", HOME, TRASH) or HOME.startswith(path + "/"):
+        raise Wrong("the desktop needs this folder")
+    os.lstat(path)
+    return path
+
+
+def has_trash(path):
+    """Only what is on the home folder's drive, and not in the trash itself."""
+    return os.lstat(path).st_dev == os.stat(HOME).st_dev and not (path + "/").startswith(TRASH + "/")
+
+
+def free(folder, name):
+    """The name, or "name (2)" if it is taken."""
+    base, dot, end = name.partition(".") if not name.startswith(".") else (name, "", "")
+    n, to = 1, os.path.join(folder, name)
+    while os.path.lexists(to):
+        n += 1
+        to = os.path.join(folder, f"{base} ({n}){dot}{end}")
+    return to
+
+
+def op_list(q):
+    path = path_ok(q["path"])
+    entries, more = [], False
+    with os.scandir(path) as found:
+        for e in found:
+            try:
+                e.name.encode()
+                s = e.stat(follow_symlinks=False)
+            except (OSError, UnicodeEncodeError):
+                more = True
+                continue
+            link = e.is_symlink()
+            entries.append({"name": e.name, "dir": e.is_dir(), "link": link, "size": s.st_size, "time": int(s.st_mtime)})
+    entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+    return {"entries": entries[:MOST], "more": more or len(entries) > MOST, "fixed": not os.access(path, os.W_OK), "trash": has_trash(path)}
+
+
+def op_read(q):
+    path = path_ok(q["path"])
+    # Not a device or pipe, which could go on for ever.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with open(fd, "rb") as f:
+        s = os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode):
+            raise Wrong("this is not a file")
+        data = f.read(LARGEST + 1)
+    if len(data) > LARGEST:
+        raise Wrong("only files up to 1 MB can be edited here")
+    return {"data": base64.b64encode(data).decode(), "time": str(s.st_mtime_ns)}
+
+
+def op_write(q):
+    # What a link points to is changed, not the link.
+    path = os.path.realpath(path_ok(q["path"]))
+    s = os.stat(path)
+    if not stat.S_ISREG(s.st_mode):
+        raise Wrong("this is not a file")
+    if q.get("time") and q["time"] != str(s.st_mtime_ns):
+        return {"changed": True}
+    if not os.access(path, os.W_OK):
+        raise Wrong("you may not change this file")
+    data = base64.b64decode(q["data"])
+    folder, name = os.path.split(path)
+    new = os.path.join(folder, f".{name[:200]}.{os.getpid()}.new")
+    try:
+        # A new file in its place, so that a full disk cannot leave half of it.
+        with open(new, "xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        shutil.copymode(path, new)
+        os.replace(new, path)
+    except PermissionError:
+        # The file may be written, but its folder may not.
+        with open(path, "r+b") as f:
+            f.write(data)
+            f.truncate()
+    finally:
+        if os.path.lexists(new):
+            os.remove(new)
+    return {"time": str(os.stat(path).st_mtime_ns)}
+
+
+def op_new(q):
+    path = os.path.join(path_ok(q["path"]), name_ok(q["name"]))
+    if q["dir"]:
+        os.mkdir(path)
+    else:
+        open(path, "x").close()
+    return {"path": path}
+
+
+def op_rename(q):
+    path = movable(q["path"])
+    to = os.path.join(os.path.dirname(path), name_ok(q["name"]))
+    if to != path:
+        if os.path.lexists(to):
+            raise Wrong("there is already something with this name")
+        os.rename(path, to)
+    return {"path": to}
+
+
+def op_copy(q, move=False):
+    folder, made = path_ok(q["to"]), []
+    if not os.path.isdir(folder):
+        raise Wrong("this is not a folder")
+    real = os.path.realpath(folder) + "/"
+    for path in q["paths"]:
+        path = movable(path) if move else path_ok(path)
+        name = os.path.basename(path)
+        if not name:
+            raise Wrong("the whole system cannot be copied")
+        if not os.path.islink(path) and real.startswith(os.path.realpath(path) + "/"):
+            raise Wrong(f"{name} cannot be put into itself")
+        if move and os.path.realpath(os.path.dirname(path)) + "/" == real:
+            made.append(path)
+            continue
+        to = free(folder, name)
+        if move:
+            shutil.move(path, to)
+        elif os.path.islink(path):
+            os.symlink(os.readlink(path), to)
+        elif os.path.isdir(path):
+            shutil.copytree(path, to, symlinks=True)
+        elif os.path.isfile(path):
+            shutil.copy2(path, to)
+        else:
+            raise Wrong(f"{name} is not a file")
+        made.append(to)
+    return {"paths": made}
+
+
+def op_move(q):
+    return op_copy(q, True)
+
+
+def op_delete(q):
+    for path in q["paths"]:
+        path = movable(path)
+        if has_trash(path):
+            for part in ("files", "info"):
+                os.makedirs(f"{TRASH}/{part}", 0o700, exist_ok=True)
+            to = free(TRASH + "/files", os.path.basename(path))
+            info = f"{TRASH}/info/{os.path.basename(to)}.trashinfo"
+            with open(info, "x") as f:
+                f.write(f"[Trash Info]\nPath={urllib.parse.quote(path)}\nDeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+            try:
+                os.rename(path, to)
+            except OSError:
+                os.remove(info)
+                raise
+        elif not q.get("forever"):
+            raise Wrong("this can only be deleted for good")
+        elif os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+    return {}
+
+
+def main():
+    try:
+        q = json.load(sys.stdin)
+        answer = {"ok": {"list": op_list, "read": op_read, "write": op_write, "new": op_new, "rename": op_rename,
+                         "copy": op_copy, "move": op_move, "delete": op_delete}[q["op"]](q)}
+    except Wrong as e:
+        answer = {"error": str(e)}
+    except shutil.Error as e:
+        answer = {"error": f"not everything was copied: {e.args[0][0][2] if e.args and isinstance(e.args[0], list) else e}"}
+    except OSError as e:
+        answer = {"error": (e.strerror or str(e)).lower() + (f": {os.path.basename(str(e.filename))}" if e.filename else "")}
+    except Exception as e:
+        answer = {"error": f"{type(e).__name__}: {e}"}
+    print(json.dumps(answer))
+
+
+if __name__ == "__main__":
+    main()

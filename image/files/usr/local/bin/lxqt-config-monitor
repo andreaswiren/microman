@@ -1,0 +1,6 @@
+#!/bin/sh
+# LXQt runs "lxqt-config-monitor -l" whenever the screen changes, and without
+# saved settings that picks the largest size there is. In a VM the screen must
+# follow the window instead, which compact-agent takes care of.
+[ "$1" = -l ] && exit 0
+exec /usr/bin/lxqt-config-monitor "$@"

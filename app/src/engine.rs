@@ -1,0 +1,297 @@
+//! Starts the VM engine and talks to it.
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::windows::io::AsRawHandle as _;
+use std::path::Path;
+use std::process::Child;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail, ensure};
+use serde_json::{Value, json};
+use uds_windows::{UnixListener, UnixStream};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows_sys::Win32::System::JobObjects::*;
+use windows_sys::Win32::System::Threading::GetProcessTimes;
+
+use crate::store::Saved;
+
+/// Values with a comma end an option, unless it is written twice.
+fn opt(text: &str) -> String {
+    text.replace(',', ",,")
+}
+
+fn slashes(path: &Path) -> String {
+    opt(&path.to_string_lossy().replace('\\', "/"))
+}
+
+/// How the VM tells its adapters apart.
+pub fn mac(adapter: usize) -> String {
+    format!("52:54:00:4d:4d:{:02x}", adapter + 2)
+}
+
+/// How the VM's machine looks. `disk` comes from `disk::Service::image`.
+pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu: bool, sound: bool) -> Vec<String> {
+    let vm = &saved.vm;
+    let iso = vm.is_iso();
+    // What Windows knows without drivers of its own.
+    let plain = iso && !vm.virtio;
+    let gpu = gpu && !plain;
+    let socket = |name: &str| slashes(&run.join(name));
+    disk["node-name"] = "d0".into();
+    disk["discard"] = "unmap".into();
+    disk["detect-zeroes"] = "unmap".into();
+    let dvd_first = vm.boot.first().is_some_and(|b| b == "dvd");
+    let place = |dvd: bool| if dvd == dvd_first { 0 } else { 1 };
+    let mut a: Vec<String> = vec![];
+    let mut add = |name: &str, value: String| a.extend([name.to_owned(), value]);
+    for (name, value) in [
+        ("-name", opt(&vm.name)),
+        ("-machine", if vm.uefi { "q35,accel=whpx,vmport=off,pflash0=firmware" } else { "q35,accel=whpx,vmport=off" }.into()),
+        ("-cpu", "host".into()),
+        ("-smp", vm.cpus.to_string()),
+        ("-m", format!("{}M", vm.memory)),
+        ("-boot", if iso { "strict=on,menu=on,splash-time=2000" } else { "strict=on" }.into()),
+        ("-blockdev", disk.to_string()),
+        ("-device", "virtio-rng-pci".into()),
+        ("-global", "ICH9-LPC.disable_s3=1".into()),
+        ("-global", "ICH9-LPC.disable_s4=1".into()),
+        ("-device", "virtio-serial-pci".into()),
+        ("-chardev", format!("null,id=serial,logfile={}", slashes(&folder.join("logs").join("console.log")))),
+        ("-serial", "chardev:serial".into()),
+        ("-qmp", format!("unix:{},server=on,wait=off", socket("engine.sock"))),
+        ("-qmp", format!("unix:{},server=on,wait=off", socket("screen.sock"))),
+        ("-display", if gpu { "dbus,p2p=on,gl=on" } else { "dbus,p2p=on" }.into()),
+    ] {
+        add(name, value);
+    }
+    if vm.uefi {
+        // Next to the engine, which runs in its own folder.
+        let file = json!({ "driver": "file", "filename": "share/uefi-x64.fd", "read-only": true });
+        add("-blockdev", json!({ "driver": "raw", "node-name": "firmware", "read-only": true, "file": file }).to_string());
+        add("-device", format!("uefi-vars-x64,jsonfile={}", slashes(&folder.join(crate::uefi::FILE))));
+    }
+    if vm.tpm {
+        add("-chardev", format!("socket,id=tpm,path={}", socket("tpm.sock")));
+        add("-tpmdev", format!("emulator,id=tpm0,chardev=tpm,data={}", socket("tpm-data.sock")));
+        add("-device", "tpm-tis,tpmdev=tpm0".into());
+    }
+    if plain {
+        add("-device", format!("ide-hd,drive=d0,bus=ide.0,bootindex={},werror=stop,rerror=report", place(false)));
+        // Empty. With it there, Windows gets the driver for the fast disk
+        // ready to start from when the drivers are installed.
+        add("-blockdev", json!({ "driver": "null-co", "node-name": "none", "size": 1 << 20, "read-only": true }).to_string());
+        add("-device", "virtio-blk-pci,drive=none".into());
+        add("-rtc", "base=localtime".into());
+    } else {
+        add("-object", "iothread,id=io0".into());
+        add("-device", format!("virtio-blk-pci,drive=d0,iothread=io0,bootindex={},werror=stop,rerror=report", if iso { place(false) } else { 0 }));
+    }
+    if saved.job {
+        // What to do, as a small disk, and room to work in.
+        let job = json!({ "driver": "vvfat", "dir": folder.join("job").to_string_lossy().replace('\\', "/"), "read-only": true });
+        add("-drive", format!("if=none,id=space,format=qcow2,discard=unmap,detect-zeroes=unmap,cache=unsafe,file={}", slashes(&folder.join("space.qcow2"))));
+        add("-device", "virtio-blk-pci,drive=space".into());
+        add("-blockdev", json!({ "driver": "raw", "node-name": "job", "read-only": true, "file": job }).to_string());
+        add("-device", "virtio-blk-pci,drive=job".into());
+    }
+    if iso {
+        for (n, file) in [&vm.dvd, &vm.dvd2].into_iter().enumerate() {
+            let mut drive = format!("ide-cd,id=dvd{n},bus=ide.{}", n + 1);
+            if !file.is_empty() {
+                let file = json!({ "driver": "file", "filename": file.replace('\\', "/"), "read-only": true });
+                add("-blockdev", json!({ "driver": "raw", "node-name": format!("iso{n}"), "read-only": true, "file": file }).to_string());
+                drive += &format!(",drive=iso{n}");
+            }
+            add("-device", if n == 0 { format!("{drive},bootindex={}", place(true)) } else { drive });
+        }
+        // The keyboard is the ordinary one, which works before any system runs.
+        add("-device", "qemu-xhci".into());
+        add("-device", "usb-tablet".into());
+        add("-chardev", format!("socket,id=agent,path={}", socket("agent.sock")));
+        add("-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0".into());
+    } else {
+        add("-device", "virtio-keyboard-pci".into());
+        add("-device", "virtio-tablet-pci".into());
+        add("-chardev", format!("socket,id=bridge,path={}", socket("bridge.sock")));
+        add("-device", "virtserialport,chardev=bridge,name=dev.compactlxqt.bridge".into());
+        add("-chardev", format!("socket,id=control,path={}", socket("control.sock")));
+        add("-device", "virtserialport,chardev=control,name=dev.compactlxqt.control".into());
+    }
+    let card = if plain { "e1000e" } else { "virtio-net-pci" };
+    for n in 0..vm.networks.len() {
+        // A cable of its own for each adapter. The engine's own network, which
+        // would reach the local network, is never used.
+        add("-netdev", format!("stream,id=n{n},server=off,addr.type=unix,addr.path={}", socket(&format!("net{n}.sock"))));
+        add("-device", format!("{card},netdev=n{n},romfile=,mac={}", mac(n)));
+    }
+    if saved.share.on && !plain {
+        let only_read = if saved.share.read_only { ",readonly=on" } else { "" };
+        add("-virtfs", format!("local,id=share0,path={},mount_tag=clxqtshare,security_model=none{only_read}", opt(&saved.share.folder.to_string_lossy())));
+    }
+    if gpu {
+        // Address space for the graphics card, not memory that is taken.
+        let room = if vm.memory < 4096 { "2G" } else { "4G" };
+        add("-device", format!("virtio-vga-gl,blob=on,venus=on,hostmem={room}"));
+    } else if plain {
+        add("-device", "VGA,vgamem_mb=64".into());
+    } else if iso {
+        add("-device", "virtio-vga".into());
+    } else {
+        add("-vga", "none".into());
+        add("-device", "virtio-gpu-pci".into());
+    }
+    if sound {
+        add("-audiodev", format!("dsound,id=snd{}", if saved.microphone { "" } else { ",in.voices=0" }));
+        if plain {
+            add("-device", "ich9-intel-hda".into());
+            add("-device", "hda-output,audiodev=snd".into());
+        } else {
+            add("-device", "virtio-sound-pci,audiodev=snd".into());
+        }
+    }
+    a.extend(["-nodefaults", "-no-user-config", "-no-reboot"].map(str::to_owned));
+    a
+}
+
+/// What the engine may not do, even if the VM broke into it: start programs,
+/// use the clipboard, or end Windows. It ends together with us.
+pub struct Job(HANDLE);
+// SAFETY: a handle can be used from any thread.
+unsafe impl Send for Job {}
+// SAFETY: nothing is done with it but closing it.
+unsafe impl Sync for Job {}
+
+impl Job {
+    pub fn new(engine: &Child) -> Result<Self> {
+        // SAFETY: the structures are ours and have the sizes that are given.
+        unsafe {
+            let job = Job(CreateJobObjectW(std::ptr::null(), std::ptr::null()));
+            ensure!(!job.0.is_null(), "the engine cannot be confined");
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.ActiveProcessLimit = 1;
+            let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: JOB_OBJECT_UILIMIT_READCLIPBOARD
+                    | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+                    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+                    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+                    | JOB_OBJECT_UILIMIT_GLOBALATOMS
+                    | JOB_OBJECT_UILIMIT_DESKTOP
+                    | JOB_OBJECT_UILIMIT_EXITWINDOWS,
+            };
+            let done = SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32) != 0
+                && SetInformationJobObject(job.0, JobObjectBasicUIRestrictions, (&raw const ui).cast(), size_of_val(&ui) as u32) != 0
+                && AssignProcessToJobObject(job.0, engine.as_raw_handle() as HANDLE) != 0;
+            ensure!(done, "the engine cannot be confined: {}", std::io::Error::last_os_error());
+            Ok(job)
+        }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: made by `new`.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Seconds of processor time it has used.
+pub fn cpu_seconds(engine: HANDLE) -> f64 {
+    let mut t = [FILETIME::default(); 4];
+    let [a, b, c, d] = &mut t;
+    // SAFETY: four times to fill in; a wrong handle is refused.
+    unsafe { GetProcessTimes(engine, a, b, c, d) };
+    t[2..].iter().map(|t| ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) as f64 / 1e7).sum()
+}
+
+// ---- its control socket
+
+pub struct Qmp {
+    to: Mutex<(UnixStream, Receiver<Value>)>,
+}
+
+impl Qmp {
+    /// `events`: name and data. Waits until the engine listens.
+    pub fn connect(path: &Path, engine: &Mutex<Child>, events: impl Fn(&str, &Value) + Send + 'static) -> Result<Self> {
+        let end = Instant::now() + Duration::from_secs(20);
+        let stream = loop {
+            match UnixStream::connect(path) {
+                Ok(s) => break s,
+                Err(e) => {
+                    ensure!(engine.lock().unwrap().try_wait()?.is_none(), "it stopped at once");
+                    ensure!(Instant::now() < end, "it does not answer: {e}");
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let from = BufReader::new(stream.try_clone()?);
+        let (tell, answers) = sync_channel(8);
+        std::thread::spawn(move || {
+            for line in from.lines() {
+                let Some(m) = line.ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()) else { break };
+                if let Some(name) = m["event"].as_str() {
+                    events(name, &m["data"]);
+                } else if m.get("QMP").is_none() && tell.send(m).is_err() {
+                    break;
+                }
+            }
+        });
+        let q = Qmp { to: Mutex::new((stream, answers)) };
+        q.ask("qmp_capabilities", json!({}))?;
+        Ok(q)
+    }
+
+    pub fn ask(&self, command: &str, arguments: Value) -> Result<Value> {
+        let mut to = self.to.lock().unwrap();
+        // An answer that came too late belongs to nobody.
+        while to.1.try_recv().is_ok() {}
+        to.0.write_all(format!("{}\n", json!({ "execute": command, "arguments": arguments })).as_bytes())?;
+        let mut m = to.1.recv_timeout(Duration::from_secs(15)).context("the engine does not answer")?;
+        if let Some(e) = m.get("error") {
+            bail!("{}", e["desc"].as_str().unwrap_or("the engine refused"));
+        }
+        Ok(m["return"].take())
+    }
+}
+
+// ---- sockets that only the engine may use
+
+/// Which process the engine is. None while it is being started.
+#[derive(Default)]
+pub struct Peer(Mutex<Option<u32>>, Condvar);
+
+impl Peer {
+    pub fn set(&self, engine: Option<u32>) {
+        *self.0.lock().unwrap() = engine;
+        self.1.notify_all();
+    }
+    fn is(&self, stream: &UnixStream) -> bool {
+        let known = self.0.lock().unwrap();
+        let (known, _) = self.1.wait_timeout_while(known, Duration::from_secs(10), |p| p.is_none()).unwrap();
+        known.is_some() && crate::screen::peer(stream).ok() == *known
+    }
+}
+
+pub fn listen(path: &Path) -> Result<UnixListener> {
+    let _ = std::fs::remove_file(path); // from a crash; we hold the VM
+    UnixListener::bind(path).with_context(|| format!("{} cannot be used", path.display()))
+}
+
+/// Calls `serve` on a thread of its own for each connection of the engine.
+pub fn door(path: &Path, peer: Arc<Peer>, serve: impl Fn(UnixStream) + Send + Sync + 'static) -> Result<()> {
+    let listener = listen(path)?;
+    let serve = Arc::new(serve);
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            let (peer, serve) = (peer.clone(), serve.clone());
+            std::thread::spawn(move || {
+                if peer.is(&stream) {
+                    serve(stream);
+                }
+            });
+        }
+    });
+    Ok(())
+}

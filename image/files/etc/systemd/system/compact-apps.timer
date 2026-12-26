@@ -1,0 +1,8 @@
+# Soon after start, then every 6 h, like the package updates.
+[Timer]
+OnBootSec=9min
+OnUnitActiveSec=6h
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

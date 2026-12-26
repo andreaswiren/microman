@@ -1,0 +1,31 @@
+#!/bin/sh
+# Runs in Alpine's own installation system, started from its ISO file. Makes
+# the system that the file "job" on the small disk from Microman asks for, on
+# the empty disk, and turns the VM off. All it says ends up in console.log.
+exec >/dev/ttyS0 2>&1 </dev/null
+end() { sync; echo "== $*"; poweroff -f; }
+trap 'end failed' EXIT
+set -e
+mkdir -p /media/job
+for d in /dev/vd?1 /dev/sd?1; do
+  [ -b "$d" ] && mount -t vfat -o ro "$d" /media/job 2>/dev/null || continue
+  [ -f /media/job/job ] && break; umount /media/job
+done
+. /media/job/job
+export SERVER MIRROR
+modprobe -a virtio_net virtio_blk ext4 af_packet ipv6 2>/dev/null || true
+card=$(ls /sys/class/net | grep -v '^lo$' | head -1)
+for k in accept_dad accept_ra; do echo 0 > "/proc/sys/net/ipv6/conf/$card/$k"; done
+ip link set lo up; ip link set "$card" up
+ip addr add "$ADDRESS" dev "$card"; ip route replace default via "$GATEWAY"
+ip -6 addr add "$ADDRESS6" dev "$card"; ip -6 route replace default via "$GATEWAY6"
+echo "nameserver $GATEWAY" > /etc/resolv.conf
+VERSION=$(cut -d. -f1,2 /etc/alpine-release)
+printf '%s\n' "$SERVER/v$VERSION/main" "$SERVER/v$VERSION/community" > /etc/apk/repositories
+echo "== Fetching tools"
+apk add --quiet --no-progress --no-cache bash sfdisk e2fsprogs blkid $TOOLS
+sleep 0.1
+export DISK=/dev/vda SRC=/usr/share/microman VERSION
+bash "$SRC/$WHAT/build.sh"
+trap - EXIT
+end done

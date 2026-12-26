@@ -1,0 +1,160 @@
+#!/usr/bin/python3
+"""compact-control for Alpine Linux, which has no systemd and no apt.
+
+What differs is here, everything else is in compact-control itself.
+"""
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("compact", "/usr/local/sbin/compact-control")
+base = importlib.util.module_from_spec(importlib.util.spec_from_loader("compact", loader))
+loader.exec_module(base)
+
+NETWORK = "/etc/microman/network.json"
+AUTOMATIC = "/etc/microman/automatic-updates"
+UPDATED = "/var/lib/compact-lxqt/last-update"
+FIRST = {"search": "", "adapters": [{"mac": "", "ip": "10.77.77.2", "prefix": 24, "gateway": "10.77.77.1",
+                                     "ip6": "fd77:77:77::2", "prefix6": 64, "gateway6": "fd77:77:77::1"}]}
+
+
+def ip(*args, check=True):
+    r = subprocess.run(["ip", *args], capture_output=True, text=True, env=base.ENV)
+    if check and r.returncode:
+        raise base.Failed(f"ip {' '.join(args)}: {r.stderr.strip()}")
+
+
+def cables():
+    """The names of the network cards, by address."""
+    found = {}
+    for card in glob.glob("/sys/class/net/*/device"):
+        name = card.split("/")[4]
+        found[open(f"/sys/class/net/{name}/address").read().strip()] = name
+    return found
+
+
+def connect(network):
+    have = cables()
+    adapters = network["adapters"]
+    if adapters and not adapters[0]["mac"]:
+        adapters[0]["mac"] = min(have, default="")
+    for n, a in enumerate(adapters):
+        if a["mac"] in have:
+            ip("link", "set", have[a["mac"]], "down")
+            ip("link", "set", have[a["mac"]], "name", f"new{n}")
+    for family in ("-4", "-6"):
+        for priority in ("1000", "1001"):
+            while not subprocess.run(["ip", family, "rule", "del", "priority", priority], capture_output=True, env=base.ENV).returncode:
+                pass
+    for n, a in enumerate(adapters):
+        if a["mac"] not in have:
+            continue
+        name = f"nat{n}"
+        # Fixed names, so the firewall can tell the cables from VPN tunnels.
+        ip("link", "set", f"new{n}", "name", name)
+        for key, value in (("accept_ra", 0), ("autoconf", 0), ("addr_gen_mode", 1)):
+            with open(f"/proc/sys/net/ipv6/conf/{name}/{key}", "w") as f:
+                f.write(str(value))
+        ip("addr", "flush", "dev", name)
+        ip("link", "set", name, "up")
+        for family, me, prefix, gateway in (("-4", a["ip"], a["prefix"], a["gateway"]), ("-6", a["ip6"], a["prefix6"], a["gateway6"])):
+            ip(family, "addr", "add", f"{me}/{prefix}", "dev", name, *(["nodad"] if family == "-6" else []))
+            ip(family, "route", "replace", "default", "via", gateway, "dev", name, "metric", str(100 + n))
+            if len(adapters) > 1:
+                # What is sent from an adapter's address leaves through it.
+                ip(family, "route", "replace", "default", "via", gateway, "dev", name, "table", str(100 + n))
+                ip(family, "rule", "add", "from", me, "table", "main", "suppress_prefixlength", "0", "priority", "1000")
+                ip(family, "rule", "add", "from", me, "table", str(100 + n), "priority", "1001")
+    search = network.get("search")
+    if adapters:
+        base.write("/etc/resolv.conf", f"nameserver {adapters[0]['gateway']}\n" + (f"search {search}\n" if search else "") + "options timeout:3 attempts:3\n")
+
+
+class Request(base.Request):
+    def op_info(self):
+        return {"alpine": open("/etc/alpine-release").read().strip(), "kernel": os.uname().release, "image": open("/etc/compact-lxqt-release").read().strip()}
+
+    def op_network(self):
+        for a in self.msg["adapters"]:
+            for kind, me, prefix, gateway in ((base.ipaddress.IPv4Interface, "ip", "prefix", "gateway"), (base.ipaddress.IPv6Interface, "ip6", "prefix6", "gateway6")):
+                kind(f"{a[me]}/{int(a[prefix])}"), kind(a[gateway])
+            if not base.re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", a["mac"]):
+                raise base.Failed("invalid adapter")
+        search = self.msg.get("search", "")
+        if search and not base.re.match(r"^[A-Za-z0-9. -]+$", search):
+            raise base.Failed("invalid search domain")
+        base.write("/etc/nftables.conf", self.msg["rules"])
+        self.run(["nft", "-f", "/etc/nftables.conf"])
+        network = {"search": search, "adapters": self.msg["adapters"]}
+        connect(network)
+        base.write(NETWORK, json.dumps(network))
+
+    def op_update(self):
+        with base.apt_lock():
+            kernel = os.uname().release
+            self.run(["apk", "update"])
+            self.run(["apk", "upgrade", "--available"])
+            self.run(["apk", "cache", "purge"], check=False)
+            base.touch(UPDATED)
+        return {"rebootRequired": not os.path.exists(f"/lib/modules/{kernel}")}
+
+    def op_sync(self):
+        return {"packages": {}}
+
+    def op_cloud_init(self):
+        raise base.Failed("this system has no cloud-init")
+
+
+class Quiet(base.Terminal, Request):
+    def reply(self, **fields):
+        pass
+
+
+def keep_updated():
+    time.sleep(300)
+    while True:
+        old = time.time() - os.path.getmtime(UPDATED) if os.path.exists(UPDATED) else 1e9
+        if os.path.exists(AUTOMATIC) and old > 86400:
+            try:
+                Quiet().op_update()
+            except Exception as e:
+                print("update:", e, flush=True)
+        time.sleep(3600)
+
+
+def main():
+    subprocess.run(["nft", "-f", "/etc/nftables.conf"], env=base.ENV)
+    try:
+        with open(NETWORK) as f:
+            network = json.load(f)
+    except (OSError, ValueError):
+        network = FIRST
+    try:
+        connect(network)
+    except (OSError, base.Failed) as e:
+        print("network:", e, flush=True)
+    me = base.desktop()
+    run = f"/run/user/{me.pw_uid}"
+    os.makedirs(run, mode=0o700, exist_ok=True)
+    os.chown(run, me.pw_uid, me.pw_gid)
+    shared = me.pw_dir + "/Shared"
+    if not os.path.ismount(shared):
+        subprocess.run(["mount", "-t", "9p", "-o", "trans=virtio,version=9p2000.L,msize=524288,access=any,cache=none,nosuid,nodev", "clxqtshare", shared], capture_output=True, env=base.ENV)
+    threading.Thread(target=keep_updated, daemon=True).start()
+    base.Request, base.installed = Request, lambda package: False
+    ports = lambda: [p for p in glob.glob("/sys/class/virtio-ports/*/name") if open(p).read().strip() == "dev.compactlxqt.control"]
+    while not (found := ports()):
+        time.sleep(0.2)
+    base.PORT = "/dev/" + found[0].split("/")[4]
+    base.main()
+
+
+if __name__ == "__main__":
+    main()

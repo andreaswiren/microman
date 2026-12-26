@@ -1,0 +1,129 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+ "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<!-- The start menu. LXQt's own file hides Settings two levels down and shows a
+     lock screen that is not installed. -->
+<Menu>
+  <Name>Applications</Name>
+  <Directory>lxqt-menu-applications.directory</Directory>
+  <DefaultAppDirs/>
+  <DefaultDirectoryDirs/>
+  <DefaultMergeDirs/>
+
+  <Menu>
+    <Name>Internet</Name>
+    <Directory>lxqt-network.directory</Directory>
+    <Include>
+      <And><Category>Network</Category></And>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>Office</Name>
+    <Directory>lxqt-office.directory</Directory>
+    <Include>
+      <And><Category>Office</Category></And>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>Development</Name>
+    <Directory>lxqt-development.directory</Directory>
+    <Include>
+      <And><Category>Development</Category></And>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>Graphics</Name>
+    <Directory>lxqt-graphics.directory</Directory>
+    <Include>
+      <And><Category>Graphics</Category><Not><Category>Utility</Category></Not></And>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>Multimedia</Name>
+    <Directory>lxqt-audio-video.directory</Directory>
+    <Include>
+      <And><Category>AudioVideo</Category><Not><Category>Settings</Category></Not></And>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>Education</Name>
+    <Directory>lxqt-education-science.directory</Directory>
+    <Include>
+      <Or><Category>Education</Category><Category>Science</Category></Or>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>Games</Name>
+    <Directory>lxqt-game.directory</Directory>
+    <Include>
+      <And><Category>Game</Category></And>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>Accessories</Name>
+    <Directory>lxqt-utility.directory</Directory>
+    <Include>
+      <And><Category>Utility</Category><Not><Category>System</Category></Not><Not><Category>Settings</Category></Not></And>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>System</Name>
+    <Directory>lxqt-system-tools.directory</Directory>
+    <Include>
+      <And><Category>System</Category><Not><Category>Settings</Category></Not><Not><Category>X-Leave</Category></Not><Not><Category>Screensaver</Category></Not></And>
+    </Include>
+  </Menu>
+
+  <Menu>
+    <Name>Other</Name>
+    <Directory>lxqt-other.directory</Directory>
+    <OnlyUnallocated/>
+    <Include>
+      <Not><Or><Category>Core</Category><Category>Settings</Category><Category>Screensaver</Category><Category>X-Leave</Category></Or></Not>
+    </Include>
+  </Menu>
+
+  <!-- One flat list: background, look, screen, keyboard, sound and the rest. -->
+  <Menu>
+    <Name>Settings</Name>
+    <Directory>compact-settings.directory</Directory>
+    <Include>
+      <Category>Settings</Category>
+      <Filename>pcmanfm-qt-desktop-pref.desktop</Filename>
+      <Filename>pavucontrol-qt.desktop</Filename>
+    </Include>
+    <!-- No backlight in a VM. -->
+    <Exclude><Filename>lxqt-config-brightness.desktop</Filename></Exclude>
+    <Layout>
+      <Filename>lxqt-config.desktop</Filename>
+      <Filename>pcmanfm-qt-desktop-pref.desktop</Filename>
+      <Filename>lxqt-config-appearance.desktop</Filename>
+      <Merge type="files"/>
+    </Layout>
+  </Menu>
+
+  <Menu>
+    <Name>X-Leave</Name>
+    <Directory>lxqt-leave.directory</Directory>
+    <Include>
+      <Filename>lxqt-logout.desktop</Filename>
+      <Filename>lxqt-reboot.desktop</Filename>
+      <Filename>lxqt-shutdown.desktop</Filename>
+    </Include>
+  </Menu>
+
+  <Layout>
+    <Merge type="menus"/>
+    <Merge type="files"/>
+    <Separator/>
+    <Menuname>Settings</Menuname>
+    <Menuname>X-Leave</Menuname>
+  </Layout>
+</Menu>

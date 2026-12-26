@@ -1,0 +1,116 @@
+diff --git a/src/tpm2/Entropy.c b/src/tpm2/Entropy.c
+index 0f75515..3d86b87 100644
+--- a/src/tpm2/Entropy.c
++++ b/src/tpm2/Entropy.c
+@@ -129,6 +129,10 @@ _plat__GetEntropy(
+     // libtpms added begin
+     if (amount > 0 && RAND_bytes(entropy, amount) == 1)
+         return amount;
++#ifdef _WIN32
++    if (amount > 0)
++        return -1; /* rather none than numbers that can be guessed */
++#endif
+     // fall back to 'original' method
+     // libtpms added end
+ 
+diff --git a/src/tpm2/RuntimeProfile.c b/src/tpm2/RuntimeProfile.c
+index 3d28add..4222c5d 100644
+--- a/src/tpm2/RuntimeProfile.c
++++ b/src/tpm2/RuntimeProfile.c
+@@ -254,13 +254,13 @@ RuntimeProfileDedupStrItems(char *input)
+     char exp;
+ 
+     while (true) {
+-        comma = index(pos, ',');
++        comma = strchr(pos, ',');
+         if (!comma)
+             return;
+ 
+         /* temporarily terminate string here */
+         *comma = '\0';
+-        equals = index(pos, '=');
++        equals = strchr(pos, '=');
+         if (equals) {
+             *equals = '\0';
+             exp = '=';
+@@ -285,7 +285,7 @@ RuntimeProfileDedupStrItems(char *input)
+                     break;
+                 }
+                 /* only a prefix matched; continue search after comma */
+-                ncomma = index(dup, ',');
++                ncomma = strchr(dup, ',');
+                 if (!ncomma)
+                     break;
+             } else {
+diff --git a/src/tpm2/TpmProfile_Common.h b/src/tpm2/TpmProfile_Common.h
+index 15fb8f6..b4b2e1b 100644
+--- a/src/tpm2/TpmProfile_Common.h
++++ b/src/tpm2/TpmProfile_Common.h
+@@ -89,7 +89,7 @@
+ #else
+ # include <endian.h>
+ #endif
+-#if defined __linux__ || defined __CYGWIN__ || defined __gnu_hurd__
++#if defined __linux__ || defined __CYGWIN__ || defined __gnu_hurd__ || defined _WIN32
+  #if __BYTE_ORDER == __LITTLE_ENDIAN
+   #define  BIG_ENDIAN_TPM       NO
+  #endif
+diff --git a/src/tpm2/crypto/openssl/tpm_radix.h b/src/tpm2/crypto/openssl/tpm_radix.h
+index 047a13a..8271c2d 100644
+--- a/src/tpm2/crypto/openssl/tpm_radix.h
++++ b/src/tpm2/crypto/openssl/tpm_radix.h
+@@ -67,7 +67,7 @@
+ # ifdef THIRTY_TWO_BIT
+ #  define RADIX_BITS                     32
+ # endif
+-# ifdef SIXTY_FOUR_BIT_LONG
++# if defined SIXTY_FOUR_BIT_LONG || defined SIXTY_FOUR_BIT /* the second on Windows */
+ #  define RADIX_BITS                     64
+ # endif
+ # ifndef RADIX_BITS
+diff --git a/src/tpm2/simulator_sysheaders.h b/src/tpm2/simulator_sysheaders.h
+index 1b2064c..e8d9c0d 100644
+--- a/src/tpm2/simulator_sysheaders.h
++++ b/src/tpm2/simulator_sysheaders.h
+@@ -87,6 +87,9 @@
+ #  pragma warning(pop)
+ #endif
+ typedef int socklen_t;
++#elif defined(_WIN32)
++#  include <unistd.h>
++#  include <errno.h>
+ #elif defined(__unix__) || defined(__APPLE__)
+ #  include <unistd.h>
+ #  include <errno.h>
+diff --git a/src/tpm_library.c b/src/tpm_library.c
+index 7b2ea68..f254ae4 100644
+--- a/src/tpm_library.c
++++ b/src/tpm_library.c
+@@ -93,6 +93,27 @@ static const struct tpm_interface *const tpm_iface[] = {
+     NULL,
+ };
+ 
++#ifdef _WIN32
++/* Windows has no printf to a file descriptor. */
++static int vdprintf(int fd, const char *format, va_list args)
++{
++    char text[1024];
++    int n = vsnprintf(text, sizeof(text), format, args);
++    if (n >= (int)sizeof(text))
++        n = sizeof(text) - 1;
++    return n > 0 ? write(fd, text, n) : n;
++}
++static int dprintf(int fd, const char *format, ...)
++{
++    va_list args;
++    int n;
++    va_start(args, format);
++    n = vdprintf(fd, format, args);
++    va_end(args);
++    return n;
++}
++#endif
++
+ static int debug_fd = -1;
+ static unsigned debug_level = 0;
+ static char *debug_prefix = NULL;

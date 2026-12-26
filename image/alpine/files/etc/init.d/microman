@@ -1,0 +1,8 @@
+#!/sbin/openrc-run
+description="What Microman talks to: network, terminals, files and updates"
+supervisor=supervise-daemon
+command=/usr/local/sbin/microman-control
+output_log=/var/log/microman.log
+error_log=/var/log/microman.log
+respawn_delay=1
+depend() { need localmount; after bootmisc modules; }

@@ -1,0 +1,352 @@
+#!/usr/bin/python3
+"""Guest half of the Compact LXQt bridge.
+
+Runs in the desktop session and talks to the Windows launcher over a
+virtio-serial port (never the network). It
+  * exchanges clipboard text, images, files and folders,
+  * puts the Windows keyboard layout first (se or us),
+  * follows the size of the VM window.
+
+Wire format, both directions: b"CLX1" | type u8 | length u32 BE | payload
+  1 HELLO  json    guest: {"version":1}   host: {"layout":"se","clipboard":true}
+  2 BEGIN  json    {"id":n,"kind":"text|image|files"}
+  3 DATA   bytes   UTF-8 text, PNG, or a tar stream
+  4 END    json    {"id":n,"ok":bool}
+"""
+import json
+import os
+import queue
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QObject, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QClipboard, QGuiApplication, QImage
+
+PORT = "/dev/virtio-ports/dev.compactlxqt.bridge"
+MAGIC = b"CLX1"
+HELLO, BEGIN, DATA, END = 1, 2, 3, 4
+CHUNK = 256 * 1024
+MAX_FRAME = 1024 * 1024
+MAX_TEXT = 16 << 20
+MAX_IMAGE = 64 << 20
+MAX_FILES = 2 << 30
+CACHE = os.path.expanduser("~/.cache/compact-clipboard")
+
+
+def notify(text):
+    subprocess.Popen(["notify-send", "-a", "Compact LXQt", "Clipboard", text],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def human(n):
+    return f"{n / (1 << 20):.0f} MB"
+
+
+class Port:
+    """Framed, blocking access to the virtio port, one reader and one writer thread."""
+
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR)
+        self.lock = threading.Lock()
+
+    def read_exact(self, n):
+        out = bytearray()
+        while len(out) < n:
+            part = os.read(self.fd, n - len(out))
+            if not part:            # launcher not connected (yet)
+                time.sleep(0.2)
+                continue
+            out += part
+        return bytes(out)
+
+    def read_frame(self):
+        head = bytearray(self.read_exact(4))
+        while bytes(head) != MAGIC:  # resynchronise after a restart on either side
+            head = head[1:] + self.read_exact(1)
+        kind, size = struct.unpack(">BI", self.read_exact(5))
+        if size > MAX_FRAME:
+            return None, b""
+        return kind, self.read_exact(size)
+
+    def write_frame(self, kind, payload=b""):
+        data = memoryview(MAGIC + struct.pack(">BI", kind, len(payload)) + payload)
+        with self.lock:
+            while data:
+                n = os.write(self.fd, data)
+                if n == 0:
+                    time.sleep(0.05)
+                data = data[n:]
+
+    def write_json(self, kind, obj):
+        self.write_frame(kind, json.dumps(obj).encode())
+
+
+class FrameWriter:
+    """File object that turns a tar stream into DATA frames."""
+
+    def __init__(self, port, still_wanted):
+        self.port, self.still_wanted, self.buf = port, still_wanted, bytearray()
+
+    def write(self, data):
+        self.buf += data
+        while len(self.buf) >= CHUNK:
+            if not self.still_wanted():
+                raise InterruptedError
+            self.port.write_frame(DATA, bytes(self.buf[:CHUNK]))
+            del self.buf[:CHUNK]
+        return len(data)
+
+    def flush(self):
+        if self.buf:
+            self.port.write_frame(DATA, bytes(self.buf))
+            self.buf.clear()
+
+
+class Bridge(QObject):
+    hello = pyqtSignal(dict)
+    got_text = pyqtSignal(str)
+    got_image = pyqtSignal(bytes)
+    got_files = pyqtSignal(list)
+
+    def __init__(self, port):
+        super().__init__()
+        self.port = port
+        self.clip = QGuiApplication.clipboard()
+        self.clip_enabled = True
+        self.out = queue.Queue()
+        self.generation = 0
+        self.last_out = None
+        self.hello.connect(self.on_hello)
+        self.got_text.connect(self.on_text)
+        self.got_image.connect(self.on_image)
+        self.got_files.connect(self.on_files)
+        self.debounce = QTimer(self, singleShot=True, interval=150)
+        self.debounce.timeout.connect(self.collect)
+        self.clip.dataChanged.connect(self.debounce.start)
+        threading.Thread(target=self.reader, daemon=True).start()
+        threading.Thread(target=self.writer, daemon=True).start()
+
+    # ---- Windows -> VM
+
+    def reader(self):
+        item = None
+        while True:
+            kind, payload = self.port.read_frame()
+            try:
+                if kind == HELLO:
+                    item = self.discard(item)
+                    self.hello.emit(json.loads(payload))
+                elif kind == BEGIN:
+                    item = self.discard(item)
+                    head = json.loads(payload)
+                    item = {"kind": head["kind"], "size": 0, "file": tempfile.TemporaryFile(dir=cache_dir())}
+                elif kind == DATA and item:
+                    item["size"] += len(payload)
+                    if item["size"] > MAX_FILES + (64 << 20):
+                        item = self.discard(item)
+                    else:
+                        item["file"].write(payload)
+                elif kind == END and item:
+                    if json.loads(payload).get("ok"):
+                        self.finish(item)
+                    item = self.discard(item)
+            except Exception as e:  # a bad item must never stop the bridge
+                print("bridge: receive failed:", e, file=sys.stderr)
+                item = self.discard(item)
+
+    @staticmethod
+    def discard(item):
+        if item:
+            item["file"].close()
+        return None
+
+    def finish(self, item):
+        f = item["file"]
+        f.seek(0)
+        if item["kind"] == "text":
+            self.got_text.emit(f.read().decode("utf-8", "replace"))
+        elif item["kind"] == "image":
+            self.got_image.emit(f.read())
+        elif item["kind"] == "files":
+            prune_cache()
+            target = tempfile.mkdtemp(prefix="in-", dir=cache_dir())
+            with tarfile.open(fileobj=f, mode="r:") as tar:
+                tar.extractall(target, filter="data")
+            self.got_files.emit(sorted(os.path.join(target, n) for n in os.listdir(target)))
+
+    def on_text(self, text):
+        self.clip.setText(text)
+
+    def on_image(self, png):
+        image = QImage.fromData(png, "PNG")
+        if not image.isNull():
+            self.clip.setImage(image)
+
+    def on_files(self, paths):
+        urls = [QUrl.fromLocalFile(p) for p in paths]
+        mime = QMimeData()
+        mime.setUrls(urls)
+        encoded = "\n".join(bytes(u.toEncoded()).decode() for u in urls)
+        mime.setData("x-special/gnome-copied-files", QByteArray(("copy\n" + encoded).encode()))
+        self.clip.setMimeData(mime)
+
+    # ---- VM -> Windows
+
+    def collect(self):
+        """Read the clipboard in the GUI thread, hand the sending to the writer."""
+        if not self.clip_enabled or self.clip.ownsClipboard():
+            return
+        mime = self.clip.mimeData(QClipboard.Mode.Clipboard)
+        if mime is None:
+            return
+        paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] if mime.hasUrls() else []
+        paths = [p for p in paths if os.path.lexists(p)]
+        if paths:
+            item = ("files", paths)
+        elif mime.hasText() and mime.text():
+            item = ("text", mime.text().encode())
+        elif mime.hasImage():
+            image = QImage(mime.imageData())
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if image.isNull() or not image.save(buf, "PNG"):
+                return
+            item = ("image", bytes(buf.data()))
+        else:
+            return
+        self.generation += 1
+        self.out.put((self.generation, item))
+
+    def writer(self):
+        while True:
+            gen, (kind, value) = self.out.get()
+            if gen != self.generation:
+                continue
+            try:
+                self.send(gen, kind, value)
+            except OSError as e:
+                print("bridge: send failed:", e, file=sys.stderr)
+
+    def send(self, gen, kind, value):
+        wanted = lambda: gen == self.generation
+        if kind == "files":
+            size = tree_size(value)
+            if size > MAX_FILES:
+                notify(f"{human(size)} is too much for the clipboard. Use the Shared folder.")
+                return
+        elif len(value) > (MAX_TEXT if kind == "text" else MAX_IMAGE):
+            notify(f"Too large for the clipboard ({human(len(value))}). Use the Shared folder.")
+            return
+        self.port.write_json(BEGIN, {"id": gen, "kind": kind})
+        ok = False
+        try:
+            if kind == "files":
+                sink = FrameWriter(self.port, wanted)
+                with tarfile.open(fileobj=sink, mode="w|", format=tarfile.PAX_FORMAT, bufsize=CHUNK) as tar:
+                    for p in value:
+                        p = p.rstrip("/")
+                        tar.add(p, arcname=os.path.basename(p), filter=only_plain)
+                sink.flush()
+            else:
+                for i in range(0, len(value), CHUNK):
+                    self.port.write_frame(DATA, value[i:i + CHUNK])
+            ok = True
+        except InterruptedError:
+            pass
+        except OSError as e:
+            notify(f"Copy failed: {e}")
+        finally:
+            self.port.write_json(END, {"id": gen, "ok": ok})
+
+    # ---- session
+
+    def on_hello(self, msg):
+        self.clip_enabled = bool(msg.get("clipboard", True))
+        layouts = "us,se" if msg.get("layout") == "us" else "se,us"
+        subprocess.run(["setxkbmap", "-model", "pc105", "-layout", layouts, "-option", "",
+                        "-option", "grp:alt_shift_toggle", "-option", "grp:win_space_toggle"], check=False)
+
+
+def only_plain(info):
+    return info if info.isfile() or info.isdir() else None
+
+
+def tree_size(paths):
+    total = 0
+    for p in paths:
+        if os.path.isdir(p) and not os.path.islink(p):
+            for base, _, names in os.walk(p):
+                for n in names:
+                    try:
+                        total += os.lstat(os.path.join(base, n)).st_size
+                    except OSError:
+                        pass
+        else:
+            total += os.lstat(p).st_size
+    return total
+
+
+def cache_dir():
+    os.makedirs(CACHE, mode=0o700, exist_ok=True)
+    return CACHE
+
+
+def prune_cache(keep=2):
+    """Older pastes may still be copying, so keep the last few."""
+    items = sorted((e for e in os.scandir(cache_dir()) if e.name.startswith("in-")),
+                   key=lambda e: e.stat().st_mtime, reverse=True)
+    for e in items[keep:]:
+        shutil.rmtree(e.path, ignore_errors=True)
+
+
+def follow_display():
+    """virtio-gpu announces a new preferred mode when the VM window is resized."""
+    def right_size():
+        """True if the preferred mode is in use, else asks for it."""
+        text = subprocess.run(["xrandr", "--query"], capture_output=True, text=True).stdout
+        output = None
+        for line in text.splitlines():
+            if " connected" in line:
+                output = line.split()[0]
+            elif output and "+" in line:
+                if "*" in line:
+                    return True
+                subprocess.run(["xrandr", "--output", output, "--preferred"], check=False)
+                return False
+        return False
+
+    def apply():
+        # A second change can arrive in the middle of the first.
+        for _ in range(10):
+            if right_size():
+                return
+            time.sleep(0.2)
+
+    apply()
+    mon = subprocess.Popen(["udevadm", "monitor", "--udev", "--subsystem-match=drm"],
+                           stdout=subprocess.PIPE, text=True)
+    for line in mon.stdout:
+        if "change" in line:
+            time.sleep(0.1)
+            apply()
+
+
+def main():
+    app = QGuiApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    threading.Thread(target=follow_display, daemon=True).start()
+    prune_cache(keep=0)
+    port = Port(PORT)
+    bridge = Bridge(port)  # noqa: F841 - keeps the threads' owner alive
+    threading.Thread(target=port.write_json, args=(HELLO, {"version": 1}), daemon=True).start()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

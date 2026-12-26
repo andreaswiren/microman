@@ -1,0 +1,9 @@
+#!/bin/sh
+# Alpine has no systemd. Microman asks for a few things in its words.
+case "$*" in
+  poweroff) exec /sbin/poweroff ;;
+  reboot) exec /sbin/reboot ;;
+  enable*apt-daily.timer*) touch /etc/microman/automatic-updates ;;
+  disable*apt-daily.timer*) rm -f /etc/microman/automatic-updates ;;
+esac
+exit 0

@@ -1,0 +1,6 @@
+/dist/
+/build/
+/testdata-run/
+/launcher/*.syso
+/.claude/
+__pycache__/

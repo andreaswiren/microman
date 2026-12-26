@@ -1,0 +1,2 @@
+UUID=@UUID@ / ext4 defaults,noatime,errors=remount-ro 0 1
+clxqtshare /home/lxqt/Shared 9p trans=virtio,version=9p2000.L,msize=524288,access=any,cache=none,nosuid,nodev,nofail 0 0

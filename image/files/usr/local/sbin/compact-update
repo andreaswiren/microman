@@ -1,0 +1,10 @@
+#!/bin/sh
+# Update everything now: Debian, browsers, VS Code, Claude Code, optional packages.
+set -e
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+apt-get -o DPkg::Lock::Timeout=900 update
+apt-get -o DPkg::Lock::Timeout=900 -y dist-upgrade
+apt-get -y autoremove --purge
+apt-get clean
+/usr/local/sbin/compact-control update-apps
+[ ! -f /run/reboot-required ] || echo "Restart the VM to use the new kernel or libraries."

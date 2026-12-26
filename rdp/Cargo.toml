@@ -1,0 +1,45 @@
+[package]
+name = "microman-rdp"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+ironrdp-cliprdr = "0.10"
+ironrdp-connector = "0.14"
+ironrdp-core = "0.3"
+ironrdp-displaycontrol = "0.12"
+ironrdp-dvc = "0.11"
+ironrdp-egfx = "0.6"
+ironrdp-graphics = "0.12"
+ironrdp-pdu = "0.12"
+ironrdp-rdpewa = "0.4"
+ironrdp-session = "0.15"
+ironrdp-svc = "0.11"
+ironrdp-tokio = "0.14"
+ring = "0.17"
+socket2 = "0.6"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+x509-cert = "0.3"
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices"] }
+
+[dev-dependencies]
+async-trait = "0.1"
+ironrdp-server = { version = "0.15", default-features = false, features = ["egfx", "rustls-ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["io-util"] }
+
+[profile.dev]
+opt-level = 1
+debug = false
+incremental = false
+
+# It adds up what the server sent and only checks the result in debug builds.
+[profile.dev.package.yuv]
+overflow-checks = false

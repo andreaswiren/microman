@@ -1,0 +1,5 @@
+// The VM has one user, who may always shut it down or restart it.
+polkit.addRule(function(action, subject) {
+  if (subject.user == "lxqt" && /^org\.freedesktop\.login1\.(power-off|reboot)/.test(action.id))
+    return polkit.Result.YES;
+});

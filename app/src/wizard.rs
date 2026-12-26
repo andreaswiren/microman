@@ -1,0 +1,313 @@
+//! The New VM page: step by step, or all on one page when a master template
+//! has decided most of it already.
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::iso::DRIVERS;
+use crate::look::{card, row, tab, tabs, value};
+use crate::pages::choose;
+use crate::sizes::amount;
+use crate::template::{ISO, Vm};
+use crate::{Microman, Page, apps, folder, hardware, icon, machines, note, page, section, seen};
+
+/// Name and picture of each step. "Apps" is only for systems of ours.
+const STEPS: [(&str, &str); 6] =
+    [("Start from", "play"), ("System", "disc-3"), ("Size and network", "cpu"), ("Login and address", "user-round"), ("Apps", "package"), ("Check and create", "list-checks")];
+
+/// A large choice with a line about it.
+fn tile(name: &str, image: &str, about: String, t: &Theme, chosen: bool) -> Stateful<Div> {
+    let label = SharedString::from(name.to_owned());
+    v_flex()
+        .id(label.clone())
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .relative()
+        .children(seen(label.clone()))
+        .w(px(300.))
+        .p_4()
+        .gap_1()
+        .rounded(t.radius_lg)
+        .border_1()
+        .border_color(if chosen { t.primary } else { t.border })
+        .bg(if chosen { t.list_active } else { t.muted })
+        .hover(|d| d.border_color(t.primary))
+        .cursor_pointer()
+        .child(h_flex().gap_2().child(icon(image).size_4().text_color(if chosen { t.primary } else { t.muted_foreground })).child(div().font_weight(FontWeight::MEDIUM).child(label)))
+        .child(div().text_sm().text_color(t.muted_foreground).child(about))
+}
+
+impl Microman {
+    fn steps(&self) -> Vec<usize> {
+        (0..STEPS.len()).filter(|n| *n != 4 || !self.draft.is_iso()).collect()
+    }
+
+    /// A draft for a system that is installed from an ISO file.
+    fn iso_draft(&self, id: &str) -> Vm {
+        let source = self.iso_sources().into_iter().find(|s| s.id == id);
+        let windows = source.as_ref().is_some_and(|s| s.os == "windows");
+        let vm = Vm {
+            system: ISO.into(),
+            desktop: "installer".into(),
+            apps: vec![],
+            dvd: if id.is_empty() { String::new() } else { format!("iso.{id}") },
+            dvd2: if windows { format!("iso.{DRIVERS}") } else { String::new() },
+            os: source.as_ref().map(|s| s.os.clone()).unwrap_or_default(),
+            virtio: source.as_ref().is_none_or(|s| s.virtio),
+            memory: if windows { 8192 } else { 4096 },
+            ..self.new_vm()
+        };
+        if windows { vm.for_windows() } else { vm }
+    }
+
+    pub fn new_from_iso(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.iso_draft(id);
+        self.start_new(draft, String::new(), window, cx);
+        self.new_step = 2;
+    }
+
+    /// Why the new VM cannot be made yet, and the step where that is changed.
+    fn not_ready(&self, cx: &App) -> Option<(usize, String)> {
+        let source = self.machine(&self.draft.clone_of);
+        if !matches!(self.engine, machines::Engine::Ready) {
+            return Some((0, "The VM engine is not ready yet.".into()));
+        }
+        if self.draft.is_iso() && self.draft.dvd.is_empty() && source.is_none() {
+            return Some((1, "Choose an ISO file to install from.".into()));
+        }
+        if let Some(why) = self.unavailable(&self.draft) {
+            return Some((1, why));
+        }
+        if let Err(why) = self.typed_name(cx) {
+            return Some((1, format!("{why}.")));
+        }
+        if let Some(why) = folder::check(&self.folder_for(&self.draft), true).problem {
+            return Some((1, format!("The folder cannot hold VMs. {why}")));
+        }
+        for (n, what) in ["Memory", "Disk"].into_iter().enumerate() {
+            if let Err(why) = self.typed_size(n, cx) {
+                return Some((2, format!("{what}: {why}.")));
+            }
+        }
+        if let Some(why) = hardware::problem(&self.draft, self.host) {
+            return Some((2, why));
+        }
+        self.new_login.typed(source.is_some_and(Self::has_password), &self.draft, cx).err().map(|why| (3, format!("{why}.")))
+    }
+
+    pub fn new_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme().clone();
+        let cloning = !self.draft.clone_of.is_empty();
+        let (missing, steps) = (self.not_ready(cx), self.steps());
+        let sized = (0..2).all(|n| self.typed_size(n, cx).is_ok());
+        let at = steps.iter().position(|s| *s == self.new_step).unwrap_or(0);
+        let actions = h_flex()
+            .gap_2()
+            .child(Button::new("as-template").label("Save as template").disabled(!sized).on_click(cx.listener(|this, _, window, cx| {
+                let mut vm = this.draft.clone();
+                // Without the password, which a template never holds.
+                if let Ok(login) = this.new_login.typed(true, &this.draft, cx) {
+                    login.put(&mut vm);
+                }
+                this.save_as_template(&vm, window, cx);
+            })))
+            .child(Button::new("create").label("Create VM").primary().disabled(missing.is_some()).on_click(cx.listener(|this, _, _, cx| this.create(cx))));
+        let engine = self.engine_line(cx);
+        let body = if cloning {
+            let missing = missing.map(|(_, why)| self.missing_line(None, why, cx));
+            v_flex()
+                .gap_6()
+                .children(engine)
+                .child(self.start_from(cx))
+                .child(self.name_and_folder(cx))
+                .child(self.hardware(None, cx))
+                .child(self.login_cards(None, cx))
+                .when(!self.draft.is_iso(), |d| d.child(self.new_apps(cx)))
+                .children(missing)
+        } else {
+            let bar = steps.iter().map(|s| {
+                let (n, (name, image)) = (*s, STEPS[*s]);
+                tab(name, image, &t, steps[at] == n).on_click(cx.listener(move |this, _, _, cx| {
+                    this.new_step = n;
+                    cx.notify();
+                }))
+            });
+            let bar = tabs(&t).children(bar.collect::<Vec<_>>());
+            let here = match steps[at] {
+                0 => self.start_from(cx),
+                1 => v_flex().gap_6().child(self.system_step(cx)).child(self.name_and_folder(cx)),
+                2 => self.hardware(None, cx),
+                3 => self.login_cards(None, cx),
+                4 => self.new_apps(cx),
+                _ => self.summary_step(missing, cx),
+            };
+            let turn = |id: &'static str, to: usize| {
+                Button::new(id).label(id).on_click(cx.listener(move |this, _, _, cx| {
+                    this.new_step = to;
+                    cx.notify();
+                }))
+            };
+            let buttons = h_flex()
+                .gap_2()
+                .when(at > 0, |d| d.child(turn("Back", steps[at - 1]).icon(icon("chevron-left"))))
+                .when(at + 1 < steps.len(), |d| d.child(turn("Next", steps[at + 1]).primary().icon(icon("chevron-right"))));
+            // A page of its own for each step, so that it opens at its top.
+            v_flex().gap_6().children(engine).child(bar).child(here).child(buttons)
+        };
+        page("New VM", actions, body, &t)
+    }
+
+    /// Ready-made, from an ISO file, or from what the user has already.
+    pub fn start_from(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let draft = &self.draft;
+        let ready = tile("Debian 13, ready-made", "zap", "With the LXQt desktop. Your apps are added at the first start.".into(), &t, draft.clone_of.is_empty() && !draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
+            if this.draft.is_iso() || !this.draft.clone_of.is_empty() {
+                this.draft = this.new_vm();
+            }
+            this.new_step = 1;
+            cx.notify();
+        }));
+        let iso = tile("Install from an ISO file", "disc-3", "Any system with its own installer, such as Ubuntu, Fedora, Arch or Windows.".into(), &t, draft.clone_of.is_empty() && draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
+            if !this.draft.is_iso() || !this.draft.clone_of.is_empty() {
+                this.draft = this.iso_draft("");
+            }
+            this.new_step = 1;
+            cx.notify();
+        }));
+        let masters = self.machines.iter().filter(|m| !self.locked(&m.vm.name) && (m.vm.master || m.vm.name == draft.clone_of)).map(|m| {
+            let vm = crate::copies::clone_draft(&m.vm);
+            tile(&m.vm.name, "layers", "An exact copy, ready at once. It stores only what it changes.".into(), &t, m.vm.name == draft.clone_of).on_click(cx.listener(move |this, _, _, cx| {
+                this.draft = vm.clone();
+                cx.notify();
+            }))
+        });
+        let masters: Vec<_> = masters.collect();
+        let files = tile("A template file", "braces", "Makes the VMs that the file describes, all at once.".into(), &t, false).on_click(cx.listener(|this, _, _, cx| this.go(Page::Templates, cx)));
+        let backup = tile("A backup file", "archive", "Brings a VM back as it was.".into(), &t, false).on_click(cx.listener(|_, _, _, cx| {
+            choose(true, cx, |this, path, cx| this.restore(path.into(), cx));
+        }));
+        let tiles = |tiles: Vec<Stateful<Div>>| h_flex().items_stretch().gap_3().flex_wrap().children(tiles);
+        v_flex()
+            .gap_6()
+            .when(!masters.is_empty(), |d| d.child(section("Your master templates", &t).child(tiles(masters))))
+            .child(section("A new system", &t).child(tiles(vec![ready, iso])))
+            .child(section("What you have", &t).child(tiles(vec![files, backup])))
+    }
+
+    fn system_step(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        if !self.draft.is_iso() {
+            return card("System", &t, vec![
+                row("monitor", "Debian 13", "Stable base for work and PAW machines", &t).child(value("Ready-made", &t)),
+                row("layout-dashboard", "Desktop", "KDE Plasma, GNOME and COSMIC come later", &t).child(value("LXQt", &t)),
+            ]);
+        }
+        let sources = self.iso_sources().into_iter().filter(|s| s.os != "drivers").map(|s| {
+            let (id, chosen) = (s.id.clone(), self.draft.dvd == format!("iso.{}", s.id));
+            row(if chosen { "circle-check" } else { "disc-3" }, s.name.clone(), self.iso_state(&s), &t)
+                .id(SharedString::from(format!("choose-{id}")))
+                .role(Role::Button)
+                .aria_label(format!("Install {}", s.name))
+                .relative()
+                .child(div().absolute().inset_0().children(seen(format!("Install {}", s.name))))
+                .cursor_pointer()
+                .hover(|d| d.bg(t.list_hover))
+                .when(chosen, |d| d.bg(t.list_active))
+                .child(self.iso_actions(&s, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let (new, old) = (this.iso_draft(&id), this.draft.clone());
+                    this.draft = Vm { networks: old.networks, addresses: old.addresses, folder: old.folder, cpus: old.cpus.max(new.cpus), ..new };
+                    cx.notify();
+                }))
+        });
+        let mut rows: Vec<Div> = sources.map(|r| div().child(r)).collect();
+        let own = !self.draft.dvd.is_empty() && !self.draft.dvd.starts_with("iso.");
+        rows.push(row(if own { "circle-check" } else { "folder-open" }, "Your own file", if own { self.draft.dvd.clone() } else { "An ISO file that is on this PC".into() }, &t).when(own, |d| d.bg(t.list_active)).child(
+            Button::new("own-iso").label("Choose file").small().accessibility_label("Choose your own ISO file").on_click(cx.listener(|_, _, _, cx| {
+                choose(true, cx, |this, path, _| {
+                    let vm = this.iso_draft("");
+                    this.draft = Vm { dvd: path, ..vm };
+                });
+            })),
+        ));
+        let drivers = self.draft.dvd2.strip_prefix("iso.").filter(|id| !self.has_iso(id)).and_then(|id| self.iso_sources().into_iter().find(|s| s.id == id));
+        let drivers = drivers.map(|s| {
+            card("Also needed for Windows", &t, vec![row("disc-3", s.name.clone(), self.iso_state(&s), &t).child(self.iso_actions(&s, cx)).child(
+                Button::new("no-drivers").label("Do without").small().ghost().on_click(cx.listener(|this, _, _, cx| {
+                    this.draft.dvd2.clear();
+                    cx.notify();
+                })),
+            )])
+        });
+        v_flex()
+            .gap_6()
+            .child(card("Install", &t, rows).child(h_flex().gap_2().child(note("The addresses can be changed, and more systems added, under ISO files. UEFI, Secure Boot and a TPM are on the next step.".into(), &t)).child(
+                Button::new("to-isos").label("ISO files").small().accessibility_label("Go to the ISO files page").on_click(cx.listener(|this, _, _, cx| this.go(Page::Isos, cx))),
+            )))
+            .children(drivers)
+    }
+
+    fn new_apps(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let source = self.machine(&self.draft.clone_of).map(|m| &m.vm);
+        let has = source.map(|s| s.apps.clone()).unwrap_or_default();
+        let toggle: apps::Toggle = std::rc::Rc::new(|this, id, cx| {
+            let apps = &mut this.draft.apps;
+            match apps.iter().position(|a| a == id) {
+                Some(i) => drop(apps.remove(i)),
+                None => apps.push(id.to_owned()),
+            }
+            cx.notify();
+        });
+        let list = self.app_list("new-apps", Some((&self.draft.apps, toggle)), &has, cx);
+        let names: Vec<_> = has.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
+        section("Apps", &t).when(!names.is_empty(), |d| d.child(note(format!("Already has {}.", names.join(", ")), &t))).child(list)
+    }
+
+    fn missing_line(&self, step: Option<usize>, why: String, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme();
+        h_flex().gap_3().text_sm().child(icon("circle-x").size_4().text_color(t.danger)).child(div().child(why)).children(step.map(|n| {
+            Button::new("fix").label("Go there").small().on_click(cx.listener(move |this, _, _, cx| {
+                this.new_step = n;
+                cx.notify();
+            }))
+        }))
+    }
+
+    fn summary_step(&self, missing: Option<(usize, String)>, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let mut vm = self.draft.clone();
+        // What is typed is not in the draft before the VM is made.
+        if let Ok(login) = self.new_login.typed(false, &self.draft, cx) {
+            login.put(&mut vm);
+        }
+        let system = if vm.is_iso() { self.iso_name(&vm.dvd) } else { "Debian 13 with LXQt".into() };
+        let homes = vm.homes().unwrap_or_default();
+        let addresses = homes.iter().map(|h| format!("{} and {}", h.ip, h.ip6)).collect::<Vec<_>>().join(", ");
+        let apps: Vec<_> = vm.apps.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
+        let next = if vm.is_iso() {
+            "Start the VM and follow the system's own installer. The page After install then shows what it still needs."
+        } else {
+            "The first start takes a few minutes, while your apps are installed."
+        };
+        let ready = missing.is_none();
+        let mut rows = vec![
+            row("text-cursor-input", "Name", "", &t).child(value(self.typed_name(cx).unwrap_or_default(), &t)),
+            row("disc-3", "System", "", &t).child(value(system, &t)),
+            row("cpu", "Size", "", &t).child(value(format!("{} processors, {} memory, {} disk", vm.cpus, amount(vm.memory), amount(vm.disk)), &t)),
+            row("network", "Addresses", "", &t).child(value(if addresses.is_empty() { "No network adapter".into() } else { addresses }, &t)),
+        ];
+        if !vm.is_iso() {
+            rows.push(row("package", "Apps", "", &t).child(value(if apps.is_empty() { "None".into() } else { apps.join(", ") }, &t)));
+        }
+        v_flex()
+            .gap_6()
+            .child(card("New VM", &t, rows))
+            .children(missing.map(|(n, why)| self.missing_line(Some(n), why, cx)))
+            .when(ready, |d| d.child(note(next.into(), &t)))
+            .child(h_flex().child(Button::new("create-here").label("Create").primary().accessibility_label("Create it").disabled(!ready).on_click(cx.listener(|this, _, _, cx| this.create(cx)))))
+    }
+}

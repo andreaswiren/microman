@@ -1,0 +1,191 @@
+//! Requests to the root service in the VM (image/files/usr/local/sbin/compact-control).
+
+use std::collections::HashMap;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use uds_windows::UnixStream;
+
+/// The longest line from the VM.
+const LONGEST: u64 = 4 << 20;
+
+#[derive(Default)]
+struct State {
+    to: Option<UnixStream>,
+    ready: bool,
+    next: u64,
+    waiting: HashMap<u64, Sender<Value>>,
+}
+
+#[derive(Default)]
+pub struct Guest {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Guest {
+    pub fn ready(&self) -> bool {
+        self.state.lock().unwrap().ready
+    }
+
+    /// False: the time is up.
+    pub fn wait(&self, most: Duration) -> bool {
+        let s = self.state.lock().unwrap();
+        self.changed.wait_timeout_while(s, most, |s| !s.ready).unwrap().0.ready
+    }
+
+    /// Listens until the engine hangs up.
+    pub fn serve(&self, stream: UnixStream) {
+        let Ok(copy) = stream.try_clone() else { return };
+        self.state.lock().unwrap().to = Some(copy);
+        let mut from = BufReader::new(stream);
+        let mut line = vec![];
+        loop {
+            line.clear();
+            let read = std::io::Read::take(&mut from, LONGEST).read_until(b'\n', &mut line);
+            if !matches!(read, Ok(1..)) {
+                break;
+            }
+            let Ok(m) = serde_json::from_slice::<Value>(&line) else { continue };
+            let mut s = self.state.lock().unwrap();
+            if m["ready"] == true {
+                s.ready = true;
+                // Its service was started again, and has forgotten what it was asked.
+                s.waiting.clear();
+                self.changed.notify_all();
+            } else if let Some(to) = m["id"].as_u64().and_then(|id| s.waiting.get(&id)) {
+                let _ = to.send(m);
+            }
+        }
+        let mut s = self.state.lock().unwrap();
+        (s.to, s.ready) = (None, false);
+        s.waiting.clear();
+    }
+
+    /// Sends a request, tells `out` what it prints, and returns the answer.
+    pub fn ask(&self, mut request: Value, out: &mut dyn FnMut(&str)) -> Result<Value> {
+        let (tell, answers) = channel();
+        {
+            let mut s = self.state.lock().unwrap();
+            if !s.ready {
+                bail!("the VM is not ready yet");
+            }
+            s.next += 1;
+            request["id"] = s.next.into();
+            let id = s.next;
+            s.waiting.insert(id, tell);
+            let mut to = s.to.as_ref().context("the VM is not ready yet")?;
+            to.write_all(format!("{request}\n").as_bytes())?;
+        }
+        for m in &answers {
+            if let Some(text) = m["out"].as_str() {
+                out(text);
+            }
+            if m["rc"].is_number() {
+                self.state.lock().unwrap().waiting.remove(&request["id"].as_u64().unwrap_or(0));
+                match m["error"].as_str().filter(|e| !e.is_empty()) {
+                    Some(e) => bail!("{e}"),
+                    None => return Ok(m),
+                }
+            }
+        }
+        bail!("the VM stopped before it answered")
+    }
+
+    /// Says something that is not answered.
+    pub fn tell(&self, m: &Value) {
+        if let Some(mut to) = self.state.lock().unwrap().to.as_ref() {
+            let _ = to.write_all(format!("{m}\n").as_bytes());
+        }
+    }
+
+    /// Runs a command and returns what it printed, and its result.
+    pub fn run(&self, root: bool, command: &str) -> Result<(String, i64)> {
+        self.run_most(root, command, 1 << 20)
+    }
+
+    fn run_most(&self, root: bool, command: &str, most: usize) -> Result<(String, i64)> {
+        let mut text = String::new();
+        let user = if root { "root" } else { "lxqt" };
+        let done = self.ask(json!({ "op": "exec", "user": user, "cmd": command }), &mut |t| {
+            if text.len() < most {
+                text.push_str(t);
+            }
+        })?;
+        Ok((text, done["rc"].as_i64().unwrap_or(1)))
+    }
+
+    /// Asks compact-files in the VM.
+    pub fn files(&self, request: &Value) -> Result<Value> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let data = base64::prelude::BASE64_STANDARD.encode(request.to_string());
+        // A command cannot be longer than 128 KB, so a long request goes in parts.
+        const PART: usize = 90_000;
+        let (from, end) = if data.len() <= PART {
+            (format!("echo {data} | base64 -d"), String::new())
+        } else {
+            let file = format!("\"$XDG_RUNTIME_DIR/files-{}\"", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            for (i, part) in data.as_bytes().chunks(PART).enumerate() {
+                let to = if i == 0 { ">" } else { ">>" };
+                let (text, code) = self.run(false, &format!("umask 077; echo {} {to} {file}", String::from_utf8_lossy(part)))?;
+                if code != 0 {
+                    bail!("the VM could not take the file: {}", text.trim());
+                }
+            }
+            (format!("base64 -d {file}"), format!("; rm -f {file}"))
+        };
+        let (text, _) = self.run_most(false, &format!("{from} | compact-files{end}"), 4 << 20)?;
+        let mut answer: Value = serde_json::from_str(text.trim()).context("the VM is not ready for this yet")?;
+        match answer["error"].as_str() {
+            Some(e) => bail!("{e}"),
+            None => Ok(answer["ok"].take()),
+        }
+    }
+
+    /// Brings our own files in the VM up to date with this program.
+    pub fn refresh(&self) -> Result<bool> {
+        let mut script = String::new();
+        for (path, mode, text) in FILES {
+            let text = text.replace("\r\n", "\n");
+            let sum = format!("{:x}", Sha256::digest(&text));
+            let data = base64::prelude::BASE64_STANDARD.encode(&text);
+            script += &format!("echo '{sum}  {path}' | sha256sum -c --status 2>/dev/null || {{ echo {data} | base64 -d > {path}.new && chmod {mode} {path}.new && mv {path}.new {path} && echo new {path}; }}\n");
+        }
+        let (text, code) = self.run(true, &script)?;
+        if code != 0 {
+            bail!("{text}");
+        }
+        if text.contains("sysctl.d") {
+            self.run(true, "sysctl -q -p /etc/sysctl.d/60-ping.conf")?;
+        }
+        if text.contains("compact-agent") {
+            // It is started with the desktop. This one follows the newer file.
+            let agent = "/usr/local/bin/compact-agent";
+            self.run(false, &format!("pkill -u 1000 -f {agent} && sleep 0.5; [ -S /tmp/.X11-unix/X0 ] && setsid -f {agent} >/dev/null 2>&1 </dev/null; true"))?;
+        }
+        if text.contains("compact-control") {
+            // It carries this request, so it is started again after the answer.
+            self.run(true, "systemd-run --quiet --collect sh -c 'sleep 0.3; systemctl restart compact-control'")?;
+            self.state.lock().unwrap().ready = false;
+            if !self.wait(Duration::from_secs(30)) {
+                bail!("the control service did not start again");
+            }
+        }
+        Ok(!text.is_empty())
+    }
+}
+
+/// Our own programs in the VM.
+const FILES: [(&str, &str, &str); 5] = [
+    ("/etc/sysctl.d/60-ping.conf", "644", include_str!("../../image/files/etc/sysctl.d/60-ping.conf")),
+    ("/usr/local/bin/compact-agent", "755", include_str!("../../image/files/usr/local/bin/compact-agent")),
+    ("/usr/local/bin/compact-files", "755", include_str!("../../image/files/usr/local/bin/compact-files")),
+    ("/usr/local/sbin/compact-control", "755", include_str!("../../image/files/usr/local/sbin/compact-control")),
+    ("/usr/local/bin/lxqt-config-monitor", "755", include_str!("../../image/files/usr/local/bin/lxqt-config-monitor")),
+];

@@ -1,0 +1,8 @@
+[Unit]
+Description=Update optional apps that have no package repository
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/compact-control update-apps

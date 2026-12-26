@@ -1,0 +1,45 @@
+## Open a terminal
+
+Click the terminal button in the title bar to fold in the terminals below the page. **+** opens:
+
+- **PowerShell** on this PC.
+- **Linux terminal**, a small Debian VM without a desktop. It is made the first time.
+- a terminal in a VM that is running.
+- an SSH connection.
+
+### Split, resize and move out
+
+The buttons at the right of the tabs work on the terminal that you used last.
+
+- **Split right** (Ctrl+Shift+D) and **Split down** (Ctrl+Shift+E) open another terminal of the same kind. The arrow next to them opens another kind. A tab holds up to 8. Drag the line between two to change their size.
+- Ctrl+Shift and an arrow key goes to the next or previous terminal. Ctrl+Shift+W closes one.
+- **Move to own window** takes the whole tab out. **Put back**, or closing that window, puts it back. What runs in it goes on.
+
+### Letters and colours
+
+Ctrl and + or -, or Ctrl and the mouse wheel, changes the size of the letters. Ctrl+0 goes back to the usual size.
+
+The palette button chooses the colours, such as Dracula, VS Code Dark or plain black. They do not depend on {app}'s own theme. **Settings** shows all of them.
+
+Programs in a VM or on a server cannot read or change this PC's clipboard. Terminals in a protected VM close when it is locked.
+
+## SSH connections
+
+Click **+** next to SSH and type the address. Then choose a credential for it, or let it ask each time.
+
+- The first time, {app} shows the server's key. Compare it with what the server's owner gave you before you type yes.
+- If the key changes later, the connection is refused. If you know that the server was set up again, click **Forget its key**.
+- To log in with a key, make one in the credential, click **Copy public key**, and add it to `~/.ssh/authorized_keys` on the server.
+
+SSH and PowerShell run on this PC, not in a VM, so they can reach your local network.
+
+## Credentials
+
+**Credentials** keeps user names, passwords and SSH keys in an encrypted store. It is opened with a passkey or PIN.
+
+- If you have OneDrive, Google Drive or a similar folder, you can keep the store there and use it on several PCs. Only the encrypted store is uploaded.
+- A PIN works on one PC only. On another PC, open the store with a passkey that follows you, or the recovery key.
+- Keep the recovery key. Without it, a lost PIN or passkey means that the credentials are lost.
+- A copied password is cleared from the clipboard after 30 seconds, and is not given to VMs.
+- Your notes are in the same store. See **Notes**.
+- Names and addresses of SSH connections and remote desktops are in {app}'s settings, which are not encrypted.

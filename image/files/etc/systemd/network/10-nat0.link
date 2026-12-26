@@ -1,0 +1,6 @@
+# A fixed name, so the firewall can tell the NAT cable from VPN tunnels.
+[Match]
+Driver=virtio_net
+
+[Link]
+Name=nat0

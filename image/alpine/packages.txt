@@ -1,0 +1,7 @@
+# The system
+alpine-base openrc linux-virt linux-firmware-none e2fsprogs e2fsprogs-extra sfdisk partx
+shadow sudo setpriv util-linux-misc coreutils procps-ng iproute2-minimal nftables tzdata
+python3 !pyc
+# For the terminal
+bash zsh zsh-autosuggestions zsh-syntax-highlighting eza tmux ncurses-terminfo-base
+ca-certificates curl openssh-client-default git bind-tools mtr iputils nano less ncdu jq

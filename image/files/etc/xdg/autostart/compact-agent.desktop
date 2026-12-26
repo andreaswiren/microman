@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Compact LXQt bridge
+Comment=Clipboard, keyboard layout and display size
+Exec=/usr/local/bin/compact-agent
+NoDisplay=true

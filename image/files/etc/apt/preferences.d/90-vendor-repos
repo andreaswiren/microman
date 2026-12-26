@@ -1,0 +1,33 @@
+Explanation: Each vendor repository may supply only its own product, so it can
+Explanation: never replace a Debian package.
+Package: *
+Pin: origin "dl.google.com"
+Pin-Priority: -1
+
+Package: google-chrome-stable
+Pin: origin "dl.google.com"
+Pin-Priority: 500
+
+Package: *
+Pin: origin "packages.microsoft.com"
+Pin-Priority: -1
+
+Package: code
+Pin: origin "packages.microsoft.com"
+Pin-Priority: 500
+
+Package: *
+Pin: origin "downloads.claude.ai"
+Pin-Priority: -1
+
+Package: claude-code
+Pin: origin "downloads.claude.ai"
+Pin-Priority: 500
+
+Package: *
+Pin: origin "cli.github.com"
+Pin-Priority: -1
+
+Package: gh
+Pin: origin "cli.github.com"
+Pin-Priority: 990

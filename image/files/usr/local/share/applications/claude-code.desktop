@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Code
+Comment=Claude Code in a terminal
+Exec=qterminal -e claude
+Icon=org.kde.neochat
+Categories=Development;

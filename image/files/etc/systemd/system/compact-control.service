@@ -1,0 +1,13 @@
+[Unit]
+Description=Compact LXQt control channel (packages and updates from the manager)
+After=local-fs.target dev-virtio\x2dports-dev.compactlxqt.control.device
+Wants=dev-virtio\x2dports-dev.compactlxqt.control.device
+
+[Service]
+ExecStart=/usr/local/sbin/compact-control
+Restart=always
+RestartSec=2
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

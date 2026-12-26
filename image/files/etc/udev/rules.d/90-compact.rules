@@ -1,0 +1,2 @@
+SUBSYSTEM=="virtio-ports", ATTR{name}=="dev.compactlxqt.bridge", OWNER="lxqt", MODE="0600"
+SUBSYSTEM=="virtio-ports", ATTR{name}=="dev.compactlxqt.control", MODE="0600", TAG+="systemd"

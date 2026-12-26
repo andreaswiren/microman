@@ -1,0 +1,22 @@
+// Unattended updates: Debian (release, updates, security) and the vendor repos.
+APT::Install-Recommends "false";
+APT::Periodic::Update-Package-Lists "always";
+APT::Periodic::Unattended-Upgrade "always";
+APT::Periodic::AutocleanInterval "7";
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+  "origin=Debian,codename=trixie,label=Debian";
+  "origin=Debian,codename=trixie-updates,label=Debian";
+  "origin=Debian,codename=trixie-security,label=Debian-Security";
+  "site=dl.google.com";
+  "site=packages.microsoft.com";
+  "site=downloads.claude.ai";
+  "site=cli.github.com";
+};
+Unattended-Upgrade::MinimalSteps "true";
+Unattended-Upgrade::AutoFixInterruptedDpkg "true";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+// Never restart under the user; a new kernel is used from the next VM start.
+Unattended-Upgrade::Automatic-Reboot "false";
+Dpkg::Options { "--force-confdef"; "--force-confold"; };

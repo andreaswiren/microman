@@ -1,0 +1,2 @@
+#!/bin/sh
+exec login -f "$(id -un 1000)"

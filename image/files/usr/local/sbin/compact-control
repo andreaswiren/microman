@@ -1,0 +1,808 @@
+#!/usr/bin/python3
+"""Root side of the PAW manager's control channel.
+
+One JSON object per line over a virtio-serial port that only the launcher on
+the Windows side can open. Requests carry an "id"; replies repeat it:
+  {"id":1,"op":"exec","cmd":"uname -a","user":"lxqt"}
+  {"id":2,"op":"sync","want":[<catalog entry>...],"drop":[<catalog entry>...]}
+  {"id":3,"op":"update"}
+  {"id":4,"op":"info"}
+  {"id":5,"op":"terminal","session":"x","columns":80,"lines":24}
+  {"id":6,"op":"login","user":"anna","ask":false,"password":"..."}
+  {"id":7,"op":"network","ip":"10.0.5.20","prefix":24,"gateway":"10.0.5.1","search":""}
+  {"id":8,"op":"cloud-init","user-data":"#cloud-config ..."}
+A terminal's "out" is base64. While it is open, these have no answer:
+  {"op":"terminal-input","session":"x","data":"base64"}
+  {"op":"terminal-size","session":"x","columns":80,"lines":24}
+  {"op":"terminal-more","session":"x"}   the window has shown 16 pieces
+  {"op":"terminal-close","session":"x"}
+Replies: {"id":n,"out":"text"} any number of times, then {"id":n,"rc":0,...}
+"""
+import base64
+import contextlib
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import pwd
+import queue
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+import urllib.request
+
+PORT = "/dev/virtio-ports/dev.compactlxqt.control"
+STATE = "/var/lib/compact-lxqt/packages.json"
+# Apps from release pages: what to update them from, and which version is here.
+APPS = "/var/lib/compact-lxqt/apps.json"
+ARCHIVES = "/opt/compact-apps"
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LANG": "C.UTF-8",
+       "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}
+APT = ["apt-get", "-y", "-q", "-o", "DPkg::Lock::Timeout=900", "-o", "APT::Color=0", "-o", "Dpkg::Use-Pty=0"]
+inner_lock = threading.Lock()
+send_lock = threading.Lock()
+NAME = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
+GITHUB = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+HTTPS = re.compile(r"^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/~-]*$")
+FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
+LOGIN = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+def desktop():
+    """Whoever uses the desktop. The name can be changed, the number stays."""
+    return pwd.getpwuid(1000)
+
+
+class Failed(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def apt_lock():
+    """One change at a time, also against the update timer."""
+    with inner_lock, open("/run/compact-apps.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+class Session:
+    """A shell with a terminal, for the terminal panel in the window."""
+    PIECES = 16
+
+    def __init__(self):
+        self.said = queue.Queue()
+        # Four rounds are on their way at most, so that a flood waits here.
+        self.room = threading.Semaphore(4 * self.PIECES)
+        self.master = self.process = None
+
+    def size(self, msg):
+        lines, columns = (max(1, min(1000, int(msg.get(k, 24)))) for k in ("lines", "columns"))
+        if self.master is not None:
+            fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
+
+    def hear(self, msg):
+        op = msg["op"]
+        if op == "terminal-more":
+            self.room.release(self.PIECES)
+        elif op == "terminal-size":
+            self.size(msg)
+        elif op == "terminal-input":
+            self.said.put(base64.b64decode(msg["data"]))
+        elif op == "terminal-close":
+            self.said.put(None)
+            self.room.release(1 << 20)
+
+    def type(self):
+        """What is typed may have to wait for the program."""
+        while (data := self.said.get()) is not None:
+            try:
+                while data:
+                    data = data[os.write(self.master, data):]
+            except OSError:
+                return
+        for sign in (signal.SIGHUP, signal.SIGKILL):
+            if self.process.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(self.process.pid, sign)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.process.wait(2)
+
+    def run(self, request):
+        user = desktop()
+        run = f"/run/user/{user.pw_uid}"
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games", "LANG": "C.UTF-8", "TERM": "xterm-256color", "COLORTERM": "truecolor",
+               "HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name, "SHELL": user.pw_shell}
+        if os.path.isdir(run):
+            env.update(XDG_RUNTIME_DIR=run, DBUS_SESSION_BUS_ADDRESS=f"unix:path={run}/bus", DISPLAY=":0")
+        self.master, slave = os.openpty()
+        try:
+            self.size(request.msg)
+            os.fchown(slave, user.pw_uid, -1)
+            # Without a session of its own here, setsid does not fork, so that
+            # the process below is the shell itself and can be ended.
+            argv = ["setsid", "--ctty", "setpriv", "--reuid", user.pw_name, "--regid", str(user.pw_gid), "--init-groups", user.pw_shell, "-l"]
+            self.process = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=user.pw_dir)
+        finally:
+            os.close(slave)
+        typing = threading.Thread(target=self.type, daemon=True)
+        typing.start()
+        while True:
+            try:
+                data = os.read(self.master, 16384)
+            except OSError:  # the last program in it ended
+                break
+            if not data:
+                break
+            self.room.acquire()
+            request.reply(out=base64.b64encode(data).decode())
+        self.said.put(None)
+        self.process.wait()
+        typing.join()
+        os.close(self.master)
+
+
+SESSIONS = {}
+
+
+class Request:
+    def __init__(self, fd, msg):
+        self.fd, self.msg, self.id = fd, msg, msg.get("id")
+
+    def reply(self, **fields):
+        data = memoryview((json.dumps({"id": self.id, **fields}) + "\n").encode())
+        with send_lock:
+            while data:
+                n = os.write(self.fd, data)
+                if not n:
+                    time.sleep(0.05)
+                data = data[n:]
+
+    def say(self, text):
+        self.reply(out=text + "\n")
+
+    def run(self, argv, env=None, check=True):
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, env=env or ENV, cwd="/")
+        while chunk := p.stdout.read1(32768):
+            self.reply(out=chunk.decode("utf-8", "replace"))
+        rc = p.wait()
+        if check and rc:
+            raise Failed(f"{argv[0]} ended with code {rc}")
+        return rc
+
+    def handle(self):
+        try:
+            extra = getattr(self, "op_" + str(self.msg.get("op")).replace("-", "_"))() or {}
+            self.reply(**{"rc": 0, **extra})
+        except AttributeError as e:
+            self.reply(rc=2, error=f"unsupported request: {e}")
+        except Exception as e:
+            self.reply(rc=1, error=str(e))
+
+    # ---- operations
+
+    def op_exec(self):
+        user = "root" if self.msg.get("user") == "root" else desktop().pw_name
+        env = {**ENV, "PATH": "/usr/local/sbin:/usr/local/bin:" + ENV["PATH"]}
+        argv = ["/bin/bash", "-c", self.msg["cmd"]]
+        if user != "root":
+            env.update(HOME=f"/home/{user}", USER=user, DISPLAY=":0", XDG_RUNTIME_DIR="/run/user/1000",
+                       DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus")
+            argv = ["setpriv", "--reuid", user, "--regid", user, "--init-groups"] + argv
+        return {"rc": self.run(argv, env, check=False)}
+
+    def op_terminal(self):
+        name = self.msg["session"]
+        try:
+            SESSIONS[name].run(self)
+        finally:
+            session = SESSIONS.pop(name)
+            if session.master is not None:
+                os.close(session.master)
+
+    def op_info(self):
+        def out(cmd):
+            return subprocess.run(cmd, shell=True, env=ENV, capture_output=True, text=True).stdout.strip()
+        return {"debian": out("cat /etc/debian_version"), "kernel": out("uname -r"),
+                "image": out("cat /etc/compact-lxqt-release"),
+                "rebootRequired": os.path.exists("/run/reboot-required"),
+                "upgradable": int(out("apt-get -s dist-upgrade 2>/dev/null | grep -c ^Inst") or 0),
+                "lastUpdate": out("stat -c %Y /var/lib/compact-lxqt/last-update /var/lib/apt/periodic/unattended-upgrades-stamp 2>/dev/null | sort -n | tail -1"),
+                "diskFree": out("df -h --output=avail / | tail -1"), "packages": load(STATE)}
+
+    def op_login(self):
+        """The desktop user's name and password, and whether they are asked for."""
+        name, ask, password = self.msg["user"], bool(self.msg.get("ask")), self.msg.get("password")
+        if not LOGIN.match(name):
+            raise Failed("a user name has small letters a-z, digits, - and _, and starts with a letter")
+        old = desktop().pw_name
+        if name != old and any(line.split(":")[0] == name for f in ("/etc/passwd", "/etc/group") for line in open(f)):
+            raise Failed(f"the system already uses the name {name}")
+        if password is not None:
+            if not password or any(ord(c) < 32 for c in password):
+                raise Failed("this password cannot be used")
+            r = subprocess.run(["chpasswd"], input=f"{old}:{password}\n".encode(), capture_output=True, env=ENV)
+            if r.returncode:
+                raise Failed("the password was not accepted")
+            self.say("the password is set")
+        if ask and subprocess.run(["passwd", "-S", old], capture_output=True, text=True, env=ENV).stdout.split()[1:2] != ["P"]:
+            raise Failed("set a password first")
+        # A VM without a desktop of its own starts nothing on its screen.
+        screen = os.path.realpath("/etc/systemd/system/getty@tty1.service") != "/dev/null"
+        if ask and screen and not installed("lightdm-gtk-greeter"):
+            with apt_lock():
+                wait_for_network(self)
+                self.run(["systemctl", "mask", "--runtime", "lightdm"], check=False)
+                try:
+                    self.run(APT + ["update"])
+                    self.run(APT + ["install", "--no-install-recommends", "lightdm", "lightdm-gtk-greeter"])
+                finally:
+                    self.run(["systemctl", "unmask", "--runtime", "lightdm"], check=False)
+        if name != old:
+            self.rename(old, name)
+        write_sudoers(f"{name} ALL=(ALL:ALL) {'' if ask else 'NOPASSWD: '}ALL\n")
+        write("/etc/systemd/system/getty@tty1.service.d/autologin.conf",
+              f"[Service]\nExecStart=\nExecStart=-/sbin/agetty {'' if ask else f'--autologin {name} '}--noclear --noissue - $TERM\n")
+        write("/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf",
+              f"[Service]\nExecStart=\nExecStart=-/sbin/agetty {'' if ask else f'--autologin {name} '}--keep-baud 115200 - dumb\n")
+        if screen and installed("lightdm-gtk-greeter"):
+            write("/usr/share/xsessions/compact.desktop", '[Desktop Entry]\nType=Application\nName=Desktop\nExec=sh -c "exec sh $HOME/.xinitrc"\n')
+            write("/etc/lightdm/lightdm.conf.d/50-compact.conf", "[Seat:*]\nuser-session=compact\ngreeter-hide-users=false\nallow-guest=false\n")
+            self.run(["systemctl", "disable" if ask else "enable", "getty@tty1"], check=False)
+            self.run(["systemctl", "enable" if ask else "disable", "lightdm"], check=False)
+            if ask:
+                self.run(["systemctl", "set-default", "graphical.target"], check=False)
+        self.run(["systemctl", "daemon-reload"])
+        if name != old and screen:
+            self.run(["systemctl", "restart", "lightdm" if ask else "getty@tty1"])
+        self.say(f"{name} logs in {'with a password' if ask else 'by itself'}")
+
+    def rename(self, old, new):
+        """The number and all files stay. The old folder's name leads to the new one."""
+        self.say(f"renaming {old} to {new}")
+        for unit in ("getty@tty1", "serial-getty@ttyS0", "lightdm"):
+            self.run(["systemctl", "stop", unit], check=False)
+        self.run(["loginctl", "terminate-user", old], check=False)
+        for i in range(50):
+            if subprocess.run(["pkill", *(["-KILL"] if i > 20 else []), "-U", "1000"], env=ENV).returncode:
+                break
+            time.sleep(0.2)
+        self.run(["systemctl", "stop", "user@1000.service"], check=False)
+        home, to = f"/home/{old}", f"/home/{new}"
+        if os.path.islink(to):  # the name it had before
+            os.unlink(to)
+        if os.path.lexists(to):
+            raise Failed(f"{to} is there already")
+        shared = os.path.ismount(home + "/Shared")
+        if shared:
+            self.run(["umount", home + "/Shared"], check=False)
+        self.run(["usermod", "--login", new, "--home", to, old])
+        self.run(["groupmod", "--new-name", new, old])
+        os.rename(home, to)
+        os.symlink(new, home)
+        swap = lambda file, a, b: os.path.exists(file) and write(file, open(file).read().replace(a, b))
+        swap("/etc/fstab", home + "/", to + "/")
+        swap("/etc/polkit-1/rules.d/50-compact-power.rules", f'"{old}"', f'"{new}"')
+        swap("/etc/udev/rules.d/90-compact.rules", f'OWNER="{old}"', f'OWNER="{new}"')
+        for file in ("/etc/subuid", "/etc/subgid"):
+            write(file, re.sub(rf"(?m)^{re.escape(old)}:", new + ":", open(file).read()))
+        linger = "/var/lib/systemd/linger/"
+        if os.path.exists(linger + old):
+            os.rename(linger + old, linger + new)
+        self.run(["udevadm", "control", "--reload"], check=False)
+        self.run(["systemctl", "daemon-reload"])
+        if shared:
+            self.run(["mount", to + "/Shared"], check=False)
+        if os.path.exists(linger + new):
+            self.run(["systemctl", "start", "user@1000.service"], check=False)
+
+    def op_network(self):
+        """The VM's own addresses, one IPv4 and one IPv6 per adapter. No other
+        ones are let through at the other end."""
+        search = self.msg.get("search", "")
+        if search and not re.match(r"^[A-Za-z0-9. -]+$", search):
+            raise Failed("invalid search domain")
+        adapters = []
+        for a in self.msg["adapters"]:
+            if not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", a["mac"]):
+                raise Failed("invalid adapter")
+            adapters.append((a["mac"], [
+                (ipaddress.IPv4Interface(f"{a['ip']}/{int(a['prefix'])}"), ipaddress.IPv4Address(a["gateway"])),
+                (ipaddress.IPv6Interface(f"{a['ip6']}/{int(a['prefix6'])}"), ipaddress.IPv6Address(a["gateway6"]))]))
+        folder = "/etc/systemd/network/"
+        links = lambda: {f: open(folder + f).read() for f in os.listdir(folder) if re.match(r"10-nat\d+\.link$", f)}
+        before = links()
+        for old in os.listdir(folder):
+            if old.startswith("10-nat"):
+                os.unlink(folder + old)
+        for n, (mac, kinds) in enumerate(adapters):
+            # Fixed names, so the firewall can tell the cables from VPN tunnels.
+            write(f"{folder}10-nat{n}.link", f"[Match]\nMACAddress={mac}\nDriver=virtio_net\n\n[Link]\nName=nat{n}\n")
+            text = f"[Match]\nName=nat{n}\n\n[Link]\nRequiredForOnline={'no' if n else 'yes'}\n\n[Network]\n"
+            text += "".join(f"Address={me}\n" for me, _ in kinds)
+            text += "LinkLocalAddressing=no\nIPv6AcceptRA=no\nLLMNR=no\nMulticastDNS=no\n"
+            for me, gateway in kinds:
+                text += f"\n[Route]\nGateway={gateway}\nMetric={100 + n}\n"
+                if len(adapters) > 1:
+                    # What is sent from an adapter's address leaves through that
+                    # adapter, unless a VPN or other route knows better.
+                    text += f"\n[Route]\nGateway={gateway}\nTable={100 + n}\n"
+                    text += f"\n[RoutingPolicyRule]\nFrom={me.ip}\nTable=main\nSuppressPrefixLength=0\nPriority=1000\n"
+                    text += f"\n[RoutingPolicyRule]\nFrom={me.ip}\nTable={100 + n}\nPriority=1001\n"
+            write(f"{folder}10-nat{n}.network", text)
+        write("/etc/resolv.conf", f"nameserver {adapters[0][1][0][1]}\n" + (f"search {search}\n" if search else "") + "options timeout:3 attempts:3\n")
+        write("/etc/nftables.conf", self.msg["rules"])
+        self.run(["nft", "-f", "/etc/nftables.conf"])
+        self.run(["udevadm", "control", "--reload"], check=False)
+        # An adapter that is new here still has another name.
+        names = {open(f"/sys/class/net/{d}/address").read().strip(): d for d in os.listdir("/sys/class/net")}
+        wrong = [(names[mac], n) for n, (mac, _) in enumerate(adapters) if mac in names and names[mac] != f"nat{n}"]
+        for name, n in wrong:
+            self.run(["ip", "link", "set", name, "down"])
+            self.run(["ip", "link", "set", name, "name", f"new{n}"])
+        for _, n in wrong:
+            self.run(["ip", "link", "set", f"new{n}", "name", f"nat{n}"])
+        self.run(["networkctl", "reload"])
+        for n, (mac, kinds) in enumerate(adapters):
+            if mac in names:
+                self.run(["networkctl", "reconfigure", f"nat{n}"])
+            self.say(f"nat{n}: " + ", ".join(f"{me} through {gateway}" for me, gateway in kinds))
+        # The early boot stage names them too, from its own copy of these files.
+        if len(adapters) > 1 and any(before.get(f) != text for f, text in links().items()):
+            self.run(["update-initramfs", "-u", "-k", "all"])
+
+    def op_cloud_init(self):
+        """Gives cloud-init its user-data and runs it as at a first start.
+
+        Our own service keeps the address and the login, so cloud-init is
+        told to leave the network alone."""
+        text = self.msg["user-data"]
+        # It went back to a snapshot. This may have run before that.
+        seed = "/var/lib/cloud/seed/nocloud/"
+        if self.msg.get("if-new") and os.path.exists("/var/lib/cloud/instance/boot-finished") and open(seed + "user-data").read() == text:
+            return {}
+        me = desktop()
+        write("/etc/cloud/cloud.cfg.d/99-compact.cfg", json.dumps({
+            "datasource_list": ["NoCloud", "None"],
+            "network": {"config": "disabled"},
+            "ssh_deletekeys": False,
+            "apt": {"preserve_sources_list": True},
+            "system_info": {"default_user": {"name": me.pw_name, "homedir": me.pw_dir, "lock_passwd": False, "shell": me.pw_shell}},
+        }, indent=1) + "\n")
+        if not installed("cloud-init"):
+            with apt_lock():
+                wait_for_network(self)
+                self.run(APT + ["update"])
+                self.run(APT + ["install", "--no-install-recommends", "-o", "Dpkg::Options::=--force-confold", "cloud-init"])
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
+            f.write(text)
+            f.flush()
+            r = subprocess.run(["cloud-init", "schema", "--config-file", f.name], capture_output=True, text=True, env=ENV)
+            if r.returncode:
+                raise Failed("cloud-init does not accept this: " + (r.stderr or r.stdout).replace(f.name, "user-data").strip()[-1500:])
+        host = open("/etc/hostname").read().strip()
+        self.run(["cloud-init", "clean"])
+        # May hold secrets, so it is not for everybody.
+        for name, data in (("user-data", text), ("meta-data", f"instance-id: {hashlib.sha256(text.encode()).hexdigest()[:12]}-{int(time.time())}\nlocal-hostname: {host}\n")):
+            write(seed + name, data)
+            os.chmod(seed + name, 0o600)
+        # Always goes to the login that this service set up, not to one of its own.
+        for stage in (["init", "--local"], ["init"], ["modules", "--mode=config"], ["modules", "--mode=final"]):
+            self.run(["cloud-init"] + stage, check=False)
+        try:
+            result = json.load(open("/run/cloud-init/result.json"))["v1"]
+        except (OSError, ValueError, KeyError):
+            raise Failed("cloud-init did not finish")
+        return {"problems": "\n".join(map(str, result.get("errors", [])))[:2000]}
+
+    def op_update(self):
+        with apt_lock():
+            wait_for_network(self)
+            self.run(APT + ["update"])
+            self.run(APT + ["dist-upgrade"])
+            self.run(APT + ["autoremove", "--purge"])
+            self.run(["apt-get", "clean"])
+            update_apps(self)
+            touch("/var/lib/compact-lxqt/last-update")
+        return {"rebootRequired": os.path.exists("/run/reboot-required")}
+
+    def op_sync(self):
+        """Make the installed optional packages match the manager's list."""
+        want = {d["id"]: checked(d) for d in self.msg.get("want", [])}
+        drop = {d["id"]: checked(d) for d in self.msg.get("drop", [])}
+        state = load(STATE)
+        errors = {}
+        with apt_lock():
+            present = lambda d: all(installed(p) for p in d["packages"]) and (d["packages"] or d["id"] in load(APPS))
+            # Two entries can offer the same package from different repositories
+            # (FortiClient 8.0 and 7.4), so ownership follows the saved state.
+            ours = lambda d: d["id"] in state or d.get("builtin")
+            keep = {p for d in want.values() if ours(d) for p in d["packages"]}
+            remove = [d for d in drop.values() if ours(d) and (d["id"] in load(APPS) or any(installed(p) and p not in keep for p in d["packages"]))]
+            for d in remove:
+                self.say(f"== Removing {d['name']}")
+                try:
+                    old = [p for p in d["packages"] if installed(p) and p not in keep]
+                    if old:
+                        self.run(APT + ["purge"] + old)
+                    if d.get("archive"):
+                        remove_archive(d)
+                    apps = load(APPS)
+                    if apps.pop(d["id"], None):
+                        save(APPS, apps)
+                except Failed as e:
+                    errors[d["id"]] = str(e)
+            for d in drop.values():
+                if d["id"] not in errors and not d.get("builtin"):
+                    forget_repo(d)
+                if d["id"] not in errors:
+                    state.pop(d["id"], None)
+            missing = [d for d in want.values() if not (ours(d) and present(d))]
+            if missing:
+                wait_for_network(self)
+            for d in missing:
+                self.say(f"== Installing {d['name']}")
+                try:
+                    install(self, d)
+                except Exception as e:
+                    errors[d["id"]] = str(e)
+                    self.say(f"!! {d['name']}: {e}")
+            if remove:
+                self.run(APT + ["autoremove", "--purge"], check=False)
+            if remove or missing:
+                self.run(["apt-get", "clean"], check=False)
+            for d in want.values():
+                if d["id"] not in errors and present(d):
+                    state[d["id"]] = True
+            save(STATE, state)
+        if errors:
+            raise Failed("; ".join(f"{k}: {v}" for k, v in errors.items()))
+        return {"packages": state}
+
+
+# ---- package helpers
+
+def checked(d):
+    if not NAME.match(d["id"]) or not all(NAME.match(p) for p in d["packages"]) or not (d["packages"] or d.get("archive")):
+        raise Failed("invalid catalog entry")
+    for name in [*d.get("archive", {}).values(), *d.get("defaults", {})]:
+        if not NAME.match(name):
+            raise Failed(f"{d['id']}: invalid file name")
+    rel = d.get("release")
+    if rel:
+        if ("github" in rel) == ("manifest" in rel) or not GITHUB.match(rel.get("github", "a/b")) or not HTTPS.match(rel.get("manifest", "https://a/")):
+            raise Failed(f"{d['id']}: invalid release")
+        signer = rel.get("signer")
+        if signer and not (HTTPS.match(signer["keyUrl"]) and FINGERPRINT.match(signer["fingerprint"])):
+            raise Failed(f"{d['id']}: invalid signer")
+        if not rel.get("manifest"):
+            re.compile(rel["asset"])
+    repo = d.get("repo")
+    if repo:
+        for k in ("uri",) if repo.get("key") else ("uri", "keyUrl"):
+            if not HTTPS.match(repo[k]):
+                raise Failed(f"{d['id']}: repository addresses must be plain https")
+        if not FINGERPRINT.match(repo["fingerprint"]):
+            raise Failed(f"{d['id']}: a full key fingerprint is required")
+        for k in ("suite", "components"):
+            if not re.match(r"^[A-Za-z0-9 ./_-]+$", repo[k]):
+                raise Failed(f"{d['id']}: invalid {k}")
+    return d
+
+
+def installed(pkg):
+    r = subprocess.run(["dpkg-query", "-W", "-f", "${db:Status-Status}", pkg], capture_output=True, text=True, env=ENV)
+    return r.stdout == "installed"
+
+
+def repo_files(d):
+    i = d["id"]
+    return {"key": f"/etc/apt/keyrings/pkg-{i}.gpg", "src": f"/etc/apt/sources.list.d/pkg-{i}.sources",
+            "pin": f"/etc/apt/preferences.d/80-pkg-{i}", "upd": f"/etc/apt/apt.conf.d/60-pkg-{i}"}
+
+
+def forget_repo(d):
+    for f in repo_files(d).values():
+        if os.path.exists(f):
+            os.remove(f)
+
+
+def pinned_key(fingerprint, url, inline=None):
+    """The key with this fingerprint, and nothing else the file contained.
+
+    Inline (base64) is for vendors that do not publish theirs."""
+    key = base64.b64decode(inline) if inline else fetch(url, 1 << 20)
+    with tempfile.TemporaryDirectory() as home:
+        gpg = ["gpg", "--homedir", home, "--batch", "--quiet"]
+        subprocess.run(gpg + ["--import"], input=key, env=ENV, capture_output=True)
+        out = subprocess.run(gpg + ["--with-colons", "--fingerprint"], env=ENV, capture_output=True, text=True).stdout
+        primary, take = [], False
+        for line in out.splitlines():
+            if line.startswith("pub:"):
+                take = True
+            elif line.startswith("fpr:") and take:
+                primary.append(line.split(":")[9])
+                take = False
+        if fingerprint not in primary:
+            raise Failed(f"signing key does not match the pinned fingerprint (got {primary})")
+        return subprocess.run(gpg + ["--export", fingerprint], env=ENV, capture_output=True, check=True).stdout
+
+
+def fetch(url, most):
+    req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = r.read(most + 1)
+    if len(data) > most:
+        raise Failed(f"{url} is larger than expected")
+    return data
+
+
+def newest(d):
+    """Version, address and (algorithm, checksum) of the newest release."""
+    rel = d["release"]
+    if "manifest" in rel:
+        m = json.loads(fetch(rel["manifest"], 1 << 20))
+        if not m["url"].startswith("https://"):
+            raise Failed("the download address is not https")
+        return m["version"], m["url"], ("sha512", m["sha512"].lower())
+    # The newest that is not marked as a pre-release.
+    m = json.loads(fetch(f"https://api.github.com/repos/{rel['github']}/releases/latest", 8 << 20))
+    found = [a for a in m["assets"] if re.fullmatch(rel["asset"], a["name"])]
+    if len(found) != 1:
+        raise Failed(f"release {m['tag_name']} has {len(found)} files matching {rel['asset']}")
+    kind, _, digest = (found[0].get("digest") or "").partition(":")
+    if kind != "sha256":
+        raise Failed("the release has no SHA-256 checksum")
+    url = found[0]["browser_download_url"]
+    if not url.startswith(f"https://github.com/{rel['github']}/releases/download/"):
+        raise Failed(f"unexpected download address {url}")
+    return m["tag_name"], url, ("sha256", digest)
+
+
+def download(req, d, folder):
+    """The newest release, checked."""
+    version, url, (kind, want) = newest(d)
+    req.say(f"downloading {url}")
+    path = os.path.join(folder, "download.deb" if d["packages"] else "download.tar")
+    h = hashlib.new(kind)
+    with urllib.request.urlopen(url, timeout=60) as r, open(path, "wb") as f:
+        while part := r.read(1 << 20):
+            h.update(part)
+            f.write(part)
+    if h.hexdigest() != want:
+        raise Failed(f"{url} does not match its checksum")
+    signer = d["release"].get("signer")
+    if signer:
+        home = os.path.join(folder, "gpg")
+        os.mkdir(home, 0o700)
+        gpg = ["gpg", "--homedir", home, "--batch", "--quiet", "--status-fd", "1"]
+        subprocess.run(gpg + ["--import"], input=pinned_key(signer["fingerprint"], signer["keyUrl"]), env=ENV, capture_output=True, check=True)
+        with open(path + ".asc", "wb") as f:
+            f.write(fetch(url + ".asc", 1 << 16))
+        r = subprocess.run(gpg + ["--verify", path + ".asc", path], env=ENV, capture_output=True, text=True)
+        valid = [line.split()[-1] for line in r.stdout.splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
+        if r.returncode or valid != [signer["fingerprint"]]:
+            raise Failed(f"{url} is not signed by {signer['fingerprint']}")
+        req.say("checksum and signature verified")
+    else:
+        req.say("checksum verified; the project does not sign its releases")
+    return version, path
+
+
+def install(req, d):
+    for name, text in d.get("defaults", {}).items():
+        write("/etc/default/" + name, text)
+    sources = set(os.listdir("/etc/apt/sources.list.d"))
+    if d.get("repo"):
+        add_repo(req, d)
+        sources.add(os.path.basename(repo_files(d)["src"]))
+    if d.get("release"):
+        install_release(req, d)
+    else:
+        req.run(APT + ["update"])
+        req.run(APT + ["install"] + d["packages"])
+    # A package that adds its own repository would widen what can be installed.
+    for name in set(os.listdir("/etc/apt/sources.list.d")) - sources:
+        os.remove("/etc/apt/sources.list.d/" + name)
+        req.say(f"removed the extra package source {name}")
+    for step in d.get("setup", []):
+        as_user = step.get("as") == "user"
+        for argv in step["run"]:
+            prefix = ["runuser", "-u", desktop().pw_name, "--"] if as_user else []
+            req.run(prefix + argv, {**ENV, "HOME": desktop().pw_dir} if as_user else ENV)
+
+
+def install_release(req, d):
+    os.makedirs("/var/cache/compact-lxqt", exist_ok=True)
+    with tempfile.TemporaryDirectory(dir="/var/cache/compact-lxqt") as folder:
+        version, path = download(req, d, folder)
+        if d["packages"]:
+            name = subprocess.run(["dpkg-deb", "-f", path, "Package"], env=ENV, capture_output=True, text=True, check=True).stdout.strip()
+            if [name] != d["packages"]:
+                raise Failed(f"the download is the package {name}, expected {d['packages'][0]}")
+            os.chmod(folder, 0o755)
+            req.run(APT + ["update"])
+            req.run(APT + ["install", "--allow-downgrades", path])
+        else:
+            new = os.path.join(ARCHIVES, d["id"] + ".new")
+            shutil.rmtree(new, ignore_errors=True)
+            os.makedirs(new)
+            req.run(["tar", "-xf", path, "-C", new, "--no-same-owner", "--no-same-permissions"])
+            for file in d["archive"]:
+                if not os.path.isfile(os.path.join(new, file)):
+                    raise Failed(f"{file} is not in the download")
+                os.chmod(os.path.join(new, file), 0o755)
+            remove_archive(d)
+            os.rename(new, new.removesuffix(".new"))
+            for file, command in d["archive"].items():
+                os.symlink(os.path.join(ARCHIVES, d["id"], file), "/usr/local/bin/" + command)
+    apps = load(APPS)
+    apps[d["id"]] = {"version": version, "entry": d}
+    save(APPS, apps)
+    req.say(f"{d['name']} {version} is installed")
+
+
+def remove_archive(d):
+    for command in d["archive"].values():
+        link = "/usr/local/bin/" + command
+        if os.path.islink(link):
+            os.remove(link)
+    shutil.rmtree(os.path.join(ARCHIVES, d["id"]), ignore_errors=True)
+
+
+def update_apps(req):
+    errors = {}
+    for i, app in load(APPS).items():
+        try:
+            d = checked(app["entry"])
+            version = newest(d)[0]
+            if version == app["version"]:
+                req.say(f"{d['name']} {version} is the newest")
+            else:
+                install_release(req, d)
+        except Exception as e:
+            errors[i] = str(e)
+    if errors:
+        raise Failed("; ".join(f"{k}: {v}" for k, v in errors.items()))
+
+
+class Terminal(Request):
+    """Shows progress where the command was started."""
+    def __init__(self):
+        super().__init__(None, {})
+
+    def reply(self, **fields):
+        print(fields.get("out", ""), end="", flush=True)
+
+
+def add_repo(req, d):
+    repo, files = d["repo"], repo_files(d)
+    host = repo["uri"].split("/")[2]
+    data = pinned_key(repo["fingerprint"], repo.get("keyUrl"), repo.get("key"))
+    write(files["key"], data)
+    req.say("signing key verified: " + repo["fingerprint"])
+    write(files["src"], f"""Types: deb
+URIs: {repo['uri']}
+Suites: {repo['suite']}
+Components: {repo['components']}
+Architectures: amd64
+Signed-By: {files['key']}
+""")
+    pins = f"Package: *\nPin: origin \"{host}\"\nPin-Priority: -1\n"
+    for p in d["packages"] + repo.get("alsoFrom", []):
+        pins += f"\nPackage: {p}\nPin: origin \"{host}\"\nPin-Priority: 500\n"
+    write(files["pin"], pins)
+    write(files["upd"], f'Unattended-Upgrade::Origins-Pattern {{ "site={host}"; }};\n')
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
+    os.chmod(path, 0o644)
+
+
+def write_sudoers(line):
+    """A mistake here would lock everybody out."""
+    file = "/etc/sudoers.d/90-lxqt"
+    write("/run/sudoers.new", line)
+    if subprocess.run(["visudo", "-cf", "/run/sudoers.new"], capture_output=True, env=ENV).returncode:
+        raise Failed("the sudo rule is not valid")
+    os.chmod("/run/sudoers.new", 0o440)
+    shutil.copyfile("/run/sudoers.new", file + ".new~")
+    os.chmod(file + ".new~", 0o440)
+    os.rename(file + ".new~", file)
+
+
+def touch(path):
+    write(path, "")
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path, state):
+    write(path, json.dumps(state, indent=1, sort_keys=True))
+
+
+def wait_for_network(req):
+    for attempt in range(30):
+        try:
+            urllib.request.urlopen("https://deb.debian.org/debian/dists/trixie/InRelease", timeout=5).close()
+            return
+        except OSError:
+            if attempt == 0:
+                req.say("waiting for the network...")
+            time.sleep(2)
+    raise Failed("the Debian archive cannot be reached")
+
+
+def grow_disk():
+    """Use the whole virtual disk after it was enlarged in the manager."""
+    try:
+        size = int(open("/sys/block/vda/size").read())
+        start = int(open("/sys/block/vda/vda1/start").read())
+        part = int(open("/sys/block/vda/vda1/size").read())
+        if size - start - part >= 2048:  # 1 MiB unused
+            subprocess.run(["sfdisk", "--no-reread", "--force", "-N", "1", "/dev/vda"], input=b", +\n", env=ENV, check=True)
+            subprocess.run(["partx", "-u", "/dev/vda"], env=ENV, check=True)
+            subprocess.run(["resize2fs", "/dev/vda1"], env=ENV, check=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        print("disk not grown:", e)
+
+
+def main():
+    grow_disk()
+    while not os.path.exists(PORT):
+        time.sleep(0.5)
+    fd = os.open(PORT, os.O_RDWR)
+    Request(fd, {"id": 0}).reply(ready=True)
+    buf = b""
+    while True:
+        part = os.read(fd, 65536)
+        if not part:
+            time.sleep(0.2)
+            continue
+        buf += part
+        *lines, buf = buf.split(b"\n")
+        for line in lines:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            op = str(msg.get("op"))
+            if op.startswith("terminal-"):
+                # Not in a thread: what was typed must stay in order.
+                if session := SESSIONS.get(msg.get("session")):
+                    try:
+                        session.hear(msg)
+                    except (OSError, ValueError, KeyError, TypeError) as e:
+                        print(op, e)
+                continue
+            if op == "terminal":
+                SESSIONS[msg.get("session")] = Session()
+            if op:
+                threading.Thread(target=Request(fd, msg).handle, daemon=True).start()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["update-apps"]:
+        with apt_lock():
+            update_apps(Terminal())
+    else:
+        main()
