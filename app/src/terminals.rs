@@ -19,6 +19,7 @@ use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde_json::{Value, json};
 use uds_windows::UnixStream;
 
+use crate::browser::Place;
 use crate::template::Vm;
 use crate::term::{Said, Shell, Terminal, ToShell, Wish};
 use crate::{Microman, termtheme, icon, seen, store};
@@ -46,6 +47,8 @@ struct Pane {
 /// Terminals side by side: columns, each with one or more of them.
 struct Tab {
     id: u64,
+    /// In its own window: the files beside it.
+    files: bool,
     columns: Vec<Vec<Pane>>,
     /// The one that was used last.
     active: u64,
@@ -249,6 +252,7 @@ impl Microman {
         cx.subscribe(&view, move |this, _, said: &Said, cx| {
             match (said, &asked) {
                 (Said::HostKey(key), Some((server, host))) => this.trust(server, host.clone(), key.clone(), cx),
+                (Said::Files(files), Some((server, _))) => this.linked(server, files.clone(), cx),
                 (Said::Wants(wish), _) => this.grant(id, *wish, cx),
                 _ => {}
             }
@@ -268,7 +272,7 @@ impl Microman {
         }
         s.last_id += 1;
         let id = s.last_id;
-        s.tabs.push(Tab { id, active: pane.id, columns: vec![vec![pane]], window: None, away: false });
+        s.tabs.push(Tab { id, files: false, active: pane.id, columns: vec![vec![pane]], window: None, away: false });
         (s.current, s.open) = (id, true);
         cx.notify();
     }
@@ -504,6 +508,25 @@ impl Microman {
             self.terminals.open = true;
             self.show_tab(id, cx);
         }
+    }
+
+    /// What the terminal in use is connected to, in the panel or in a tab's own window.
+    fn files_of(&self, tab: &Tab) -> Option<Place> {
+        match &tab.pane(tab.active)?.source {
+            Source::PowerShell => None,
+            Source::Vm(name) => Some(Place::Vm(name.clone())),
+            Source::Ssh(id) => Some(Place::Far(id.clone())),
+        }
+    }
+
+    pub fn terminal_place(&self) -> Option<Place> {
+        let s = &self.terminals;
+        self.files_of(s.tabs.iter().find(|t| s.open && t.id == s.current && !t.away)?)
+    }
+
+    /// Whose files show in windows of terminals.
+    pub fn window_places(&self) -> Vec<Place> {
+        self.terminals.tabs.iter().filter(|t| t.away && t.files).filter_map(|t| self.files_of(t)).collect()
     }
 
     pub fn close_terminal_windows(&mut self, cx: &mut Context<Self>) {
@@ -818,7 +841,10 @@ impl Render for TabWindow {
         let tab = app.terminals.tabs.iter().find(|t| t.id == id && t.away);
         let (name, _) = tab.map_or((String::new(), ""), |t| app.tab_name(t));
         let (tools, body) = (tab.map(|t| app.tab_tools(t, &self.app, cx)), tab.map(|t| app.tab_body(t, &self.app, cx)));
+        let place = tab.and_then(|t| app.files_of(t));
+        let open = tab.is_some_and(|t| t.files);
         window.set_window_title(&format!("{name} - {}", crate::brand::NAME));
+        let side = place.clone().filter(|_| open).map(|p| self.app.update(cx, |this, cx| this.files_side(p, vec![], cx)));
         let back = self.app.clone();
         v_flex()
             .size_full()
@@ -830,13 +856,25 @@ impl Render for TabWindow {
                         .gap_3()
                         .child(div().max_w(px(260.)).truncate().font_weight(FontWeight::SEMIBOLD).child(name))
                         .children(tools)
+                        .children(place.is_some().then(|| {
+                            let app = self.app.clone();
+                            Button::new("window-files").icon(icon("folder-tree")).ghost().small().accessibility_label("Files beside the terminal").tooltip("Files").on_click(move |_, _, cx| {
+                                app.update(cx, |this, cx| {
+                                    if let Some(t) = this.terminals.tabs.iter_mut().find(|t| t.id == id) {
+                                        t.files = !t.files;
+                                    }
+                                    this.keep_files(cx);
+                                    cx.notify();
+                                })
+                            })
+                        }))
                         .child(Button::new("terminal-back").label("Put back").small().on_click(move |_, window, cx| {
                             back.update(cx, |this, cx| this.attach_tab(id, cx));
                             window.remove_window();
                         })),
                 ),
             )
-            .child(div().flex_1().min_h_0().children(body))
+            .child(h_flex().flex_1().min_h_0().items_stretch().child(div().flex_1().min_w_0().h_full().children(body)).children(side))
     }
 }
 

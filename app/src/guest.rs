@@ -111,9 +111,14 @@ impl Guest {
     }
 
     fn run_most(&self, root: bool, command: &str, most: usize) -> Result<(String, i64)> {
+        self.run_with(root, command, None, most)
+    }
+
+    /// `input`: what the command reads.
+    fn run_with(&self, root: bool, command: &str, input: Option<String>, most: usize) -> Result<(String, i64)> {
         let mut text = String::new();
         let user = if root { "root" } else { "lxqt" };
-        let done = self.ask(json!({ "op": "exec", "user": user, "cmd": command }), &mut |t| {
+        let done = self.ask(json!({ "op": "exec", "user": user, "cmd": command, "input": input }), &mut |t| {
             if text.len() < most {
                 text.push_str(t);
             }
@@ -123,24 +128,7 @@ impl Guest {
 
     /// Asks compact-files in the VM.
     pub fn files(&self, request: &Value) -> Result<Value> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let data = base64::prelude::BASE64_STANDARD.encode(request.to_string());
-        // A command cannot be longer than 128 KB, so a long request goes in parts.
-        const PART: usize = 90_000;
-        let (from, end) = if data.len() <= PART {
-            (format!("echo {data} | base64 -d"), String::new())
-        } else {
-            let file = format!("\"$XDG_RUNTIME_DIR/files-{}\"", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            for (i, part) in data.as_bytes().chunks(PART).enumerate() {
-                let to = if i == 0 { ">" } else { ">>" };
-                let (text, code) = self.run(false, &format!("umask 077; echo {} {to} {file}", String::from_utf8_lossy(part)))?;
-                if code != 0 {
-                    bail!("the VM could not take the file: {}", text.trim());
-                }
-            }
-            (format!("base64 -d {file}"), format!("; rm -f {file}"))
-        };
-        let (text, _) = self.run_most(false, &format!("{from} | compact-files{end}"), 4 << 20)?;
+        let (text, _) = self.run_with(false, "compact-files", Some(request.to_string()), 4 << 20)?;
         let mut answer: Value = serde_json::from_str(text.trim()).context("the VM is not ready for this yet")?;
         match answer["error"].as_str() {
             Some(e) => bail!("{e}"),

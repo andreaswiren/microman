@@ -405,7 +405,7 @@ pub fn install(folder: &Path, progress: &dyn Fn(u64, u64)) -> Result<System> {
     let _ = fs::remove_dir_all(&engine);
     for i in 0..zip.len() {
         let mut file = zip.by_index(i)?;
-        let name = file.name().to_owned();
+        let name = file.name()?.into_owned();
         let Some(inside) = name.strip_prefix("engine/").filter(|n| !n.ends_with('/')) else { continue };
         let sum = new.files.get(inside).with_context(|| format!("{name} is not on the list"))?.clone();
         let plain = inside.split('/').all(|p| !p.is_empty() && p != ".." && !p.contains([':', '\\']));

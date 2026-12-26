@@ -1,13 +1,17 @@
-//! The file browser for the data folders, and the panel with a VM's files.
+//! The file browser for the data folders, and the panel with those of a VM or
+//! another computer.
 //! What may be done is decided in files.rs and, in a VM, by its own user.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
 
 use anyhow::Result;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -15,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::files::{self, Entry, Listing, Rules, Shape};
 use crate::machines::size;
+use crate::transfer::{self, Progress};
 use crate::{Microman, Page, header, icon, note, seen, store};
 
 /// Whose files.
@@ -22,16 +27,36 @@ use crate::{Microman, Page, header, icon, note, seen, store};
 pub enum Place {
     Pc,
     Vm(String),
+    /// Of the computer that the connection with this id leads to.
+    Far(String),
+}
+
+/// What is between the names in a path like this one: a full path, or one that
+/// starts at "." on an SSH server.
+pub fn mark(path: &str) -> char {
+    if path.starts_with(['/', '.']) { '/' } else { '\\' }
+}
+
+/// Asks a place for something, and waits for the answer.
+type Ask = Arc<dyn Fn(Value) -> Result<Value> + Send + Sync>;
+
+/// Files on their way.
+struct Moving {
+    id: u64,
+    /// The VM or server, whichever way they go.
+    place: Place,
+    title: String,
+    progress: Arc<Progress>,
 }
 
 impl Place {
     fn join(&self, folder: &str, name: &str) -> String {
-        let mark = if *self == Place::Pc { '\\' } else { '/' };
+        let mark = mark(folder);
         format!("{}{mark}{name}", folder.trim_end_matches(mark))
     }
 
     fn parent(&self, path: &str) -> String {
-        let mark = if *self == Place::Pc { '\\' } else { '/' };
+        let mark = mark(path);
         match path.rsplit_once(mark) {
             Some(("", _)) | None => mark.to_string(),
             Some((up, _)) => up.to_owned(),
@@ -102,6 +127,10 @@ pub struct Browser {
     clip: Option<Clip>,
     naming: Option<Naming>,
     edit: Option<Edit>,
+    /// Among several, the one that was chosen for the panel.
+    choice: Option<Place>,
+    moving: Vec<Moving>,
+    last: u64,
     focus: Option<FocusHandle>,
 }
 
@@ -147,8 +176,10 @@ impl Microman {
 
     /// The folders at the top, with a name for each.
     fn roots(&self, place: &Place) -> Vec<(String, String)> {
-        if let Place::Vm(_) = place {
-            return vec![("Home".into(), "/home/lxqt".into()), ("Whole system".into(), "/".into())];
+        match place {
+            Place::Vm(_) => return vec![("Home".into(), "/home/lxqt".into()), ("Whole system".into(), "/".into())],
+            Place::Far(id) => return self.far(id).map(|a| a.roots()).unwrap_or_default(),
+            Place::Pc => {}
         }
         let s = &self.settings;
         let mut all: Vec<(String, PathBuf)> = vec![
@@ -179,7 +210,11 @@ impl Microman {
 
     /// Why a VM's files cannot be shown now.
     fn no_files(&self, place: &Place) -> Option<String> {
-        let Place::Vm(name) = place else { return None };
+        let name = match place {
+            Place::Pc => return None,
+            Place::Far(id) => return self.why_not_far(id),
+            Place::Vm(name) => name,
+        };
         match self.machine(name) {
             _ if self.locked(name) => Some("Unlock the VM to see its files.".into()),
             Some(m) if m.ready() => None,
@@ -192,15 +227,24 @@ impl Microman {
         if let Some(why) = self.no_files(place) {
             return Task::ready(Err(anyhow::anyhow!(why)));
         }
+        let ask = self.asker(place);
+        cx.background_executor().spawn(async move { ask(q) })
+    }
+
+    fn asker(&self, place: &Place) -> Ask {
         match place {
             Place::Pc => {
                 let rules = self.rules();
-                cx.background_executor().spawn(async move { files::answer(&q, &rules) })
+                Arc::new(move |q| files::answer(&q, &rules))
             }
             Place::Vm(name) => {
                 let folder = self.machine(name).map(|m| self.place(&m.vm)).unwrap_or_default();
-                cx.background_executor().spawn(async move { files::ask_vm(&store::run_folder(&folder).join("vm.sock"), &q) })
+                Arc::new(move |q| files::ask_vm(&store::run_folder(&folder).join("vm.sock"), &q))
             }
+            Place::Far(id) => match self.far(id).cloned() {
+                Some(a) => Arc::new(move |q| a.ask(q)),
+                None => Arc::new(|_| anyhow::bail!("it is not connected")),
+            },
         }
     }
 
@@ -245,38 +289,161 @@ impl Microman {
 
     /// Called every second, and when a page is opened.
     pub fn keep_files(&mut self, cx: &mut Context<Self>) {
+        self.keep_links();
+        for m in &self.browser.moving {
+            if self.no_files(&m.place).is_some() {
+                m.progress.stop.store(true, Relaxed);
+            }
+        }
         let gone: Vec<_> = self.browser.trees.keys().filter(|p| self.no_files(p).is_some()).cloned().collect();
         for place in gone {
             self.browser.trees.remove(&place);
             self.browser.naming.take_if(|n| n.place == place);
         }
-        let place = match self.page {
-            Page::Files => Some(Place::Pc),
-            _ if self.browser.shown => self.panel_vm().map(Place::Vm),
-            _ => None,
-        };
-        if let Some(place) = place.filter(|p| !self.browser.trees.contains_key(p) && self.no_files(p).is_none()) {
-            let first = self.roots(&place).swap_remove(0).1;
-            self.tree(&place).open.insert(first);
-            self.read_open(&place, cx);
+        let mut places = self.window_places();
+        if self.page == Page::Files {
+            places.push(Place::Pc);
+        }
+        if self.browser.shown {
+            places.extend(self.panel_place());
+        }
+        for place in places {
+            if self.browser.trees.contains_key(&place) || self.no_files(&place).is_some() {
+                continue;
+            }
+            if let Some((_, first)) = self.roots(&place).into_iter().next() {
+                self.tree(&place).open.insert(first);
+                self.read_open(&place, cx);
+            }
         }
     }
 
-    /// The VM whose files belong beside this page.
-    fn panel_vm(&self) -> Option<String> {
-        match self.page {
-            Page::Vm(i) => self.machines.get(i).filter(|m| !m.vm.master).map(|m| m.vm.name.clone()),
+    /// Whose files belong beside what is on the window: the page, and the terminal.
+    fn panel_places(&self) -> Vec<Place> {
+        let page = match self.page {
+            Page::Vm(i) => self.machines.get(i).filter(|m| !m.vm.master).map(|m| Place::Vm(m.vm.name.clone())),
+            Page::Ssh(n) if self.ssh_form.is_none() => self.settings.connections.get(n).map(|c| Place::Far(c.id.clone())),
             Page::Workspace => {
-                let mut names = self.tiled();
-                names.retain(|n| self.machine(n).is_some());
-                self.tiles.active.clone().filter(|a| names.contains(a)).or(names.into_iter().next())
+                let names = self.tiled();
+                let place = |n: &String| match n.strip_prefix(crate::rdpview::TILE) {
+                    Some(id) => self.connection(id).map(|c| Place::Far(c.id.clone())),
+                    None => self.machine(n).map(|m| Place::Vm(m.vm.name.clone())),
+                };
+                self.tiles.active.as_ref().filter(|a| names.contains(a)).and_then(place).or_else(|| names.iter().find_map(place))
             }
-            Page::Edit => match &self.browser.edit.as_ref()?.place {
-                Place::Vm(name) => Some(name.clone()),
-                Place::Pc => None,
-            },
+            Page::Edit => self.browser.edit.as_ref().map(|e| e.place.clone()).filter(|p| *p != Place::Pc),
             _ => None,
+        };
+        let mut all: Vec<_> = page.into_iter().collect();
+        all.extend(self.terminal_place().filter(|p| !all.contains(p)));
+        all
+    }
+
+    fn panel_place(&self) -> Option<Place> {
+        let all = self.panel_places();
+        self.browser.choice.clone().filter(|c| all.contains(c)).or(all.into_iter().next())
+    }
+
+    // ---- between this PC and elsewhere
+
+    /// Runs in the background and shows how far it is. `into`: where the new things are.
+    fn carry(&mut self, place: Place, into: Place, title: String, work: impl FnOnce(&Progress) -> Result<Vec<String>> + Send + 'static, cx: &mut Context<Self>) {
+        self.browser.last += 1;
+        let (id, progress) = (self.browser.last, Arc::new(Progress::default()));
+        self.browser.moving.push(Moving { id, place: place.clone(), title: title.clone(), progress: progress.clone() });
+        let mine = progress.clone();
+        let done = cx.background_executor().spawn(async move { work(&mine) });
+        cx.spawn(async move |this, cx| {
+            // Shows the numbers until it is done.
+            loop {
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+                match this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.browser.moving.iter().any(|m| m.id == id)
+                }) {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = done.await;
+            let _ = this.update(cx, |this, cx| {
+                this.browser.moving.retain(|m| m.id != id);
+                let stopped = progress.stop.load(Relaxed);
+                match result {
+                    _ if this.no_files(&into).is_some() => {}
+                    Ok(made) => {
+                        this.tree(&into).picked = made;
+                        this.say(transfer::remark(&progress).unwrap_or(format!("{title}: done")), cx);
+                    }
+                    Err(e) if !stopped => {
+                        let text = format!("{title}: {e:#}");
+                        // The panel may be folded.
+                        this.tree(if this.no_files(&place).is_none() { &place } else { &into }).error = text;
+                    }
+                    Err(_) => this.say(format!("{title}: stopped. What was finished is kept"), cx),
+                }
+                if this.browser.trees.contains_key(&into) {
+                    this.read_open(&into, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn upload(&mut self, place: &Place, to: String, from: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if from.is_empty() || self.no_files(place).is_some() {
+            return;
         }
+        self.tree(place).open.insert(to.clone());
+        let ask = self.asker(place);
+        let title = format!("Upload to {}", self.far_name(place));
+        self.carry(place.clone(), place.clone(), title, move |p| transfer::upload(&*ask, &from, &to, p), cx);
+    }
+
+    /// `to`: a folder on this PC.
+    fn download(&mut self, place: &Place, paths: &[String], to: PathBuf, into: Place, cx: &mut Context<Self>) {
+        let Some(tree) = self.browser.trees.get(place) else { return };
+        let all: Vec<_> = tree.folders.iter().filter_map(|(f, l)| if let Folder::Ready(l) = l { Some((f, l)) } else { None }).flat_map(|(f, l)| l.entries.iter().map(|e| (place.join(f, &e.name), e))).filter(|(p, _)| paths.contains(p)).map(|(p, e)| (p, e.clone())).collect();
+        if all.is_empty() {
+            return;
+        }
+        let ask = self.asker(place);
+        let title = format!("Download from {}", self.far_name(place));
+        let work = move |p: &Progress| Ok(transfer::download(&*ask, &all, &to, p)?.iter().map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_owned()).collect());
+        self.carry(place.clone(), into, title, work, cx);
+    }
+
+    /// The picked folder, or the one that the picked thing is in.
+    fn aim(&self, place: &Place) -> Option<String> {
+        let picked = self.browser.trees.get(place).and_then(|t| t.picked.last().cloned());
+        let row = picked.and_then(|p| self.rows(place).into_iter().find(|r| r.path == p));
+        row.map(|r| if r.is_folder() { r.path } else { r.folder }).or_else(|| self.roots(place).into_iter().next().map(|r| r.1))
+    }
+
+    fn choose_upload(&mut self, place: &Place, to: Option<String>, folders: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = to.or_else(|| self.aim(place)) else { return };
+        let place = place.clone();
+        let chosen = choose(PathPromptOptions { files: !folders, directories: folders, multiple: true, prompt: Some("Upload".into()) }, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let from = chosen.await;
+            let _ = this.update(cx, |this, cx| this.upload(&place, to, from, cx));
+        })
+        .detach();
+    }
+
+    fn choose_download(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
+        let (place, paths) = (place.clone(), self.tree(place).picked.clone());
+        let chosen = choose(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Download here".into()) }, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(to) = chosen.await.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| this.download(&place, &paths, to, place.clone(), cx));
+        })
+        .detach();
     }
 
     // ---- changing
@@ -323,9 +490,29 @@ impl Microman {
     fn paste_files(&mut self, place: &Place, to: &str, cx: &mut Context<Self>) {
         let Some(clip) = &self.browser.clip else { return };
         if clip.place != *place {
-            let text = "Files are only pasted where they were copied. To move them between Windows and a VM, use the VM's shared folder.";
-            self.tree(place).error = text.into();
-            return cx.notify();
+            let (from, paths, cut) = (clip.place.clone(), clip.paths.clone(), clip.cut);
+            let no = |this: &mut Self, text: String, cx: &mut Context<Self>| {
+                this.tree(place).error = text;
+                cx.notify();
+            };
+            if cut {
+                return no(self, "Files are only moved within one computer. Copy them instead, and delete the old ones afterwards.".into(), cx);
+            }
+            if let Some(why) = self.no_files(&from) {
+                return no(self, format!("They cannot be read where they were copied. {why}"), cx);
+            }
+            let rules = self.rules();
+            return match (&from, place) {
+                (Place::Pc, _) => match paths.iter().map(|p| rules.see(p)).collect::<Result<Vec<_>>>() {
+                    Ok(paths) => self.upload(place, to.to_owned(), paths, cx),
+                    Err(e) => no(self, format!("{e:#}"), cx),
+                },
+                (_, Place::Pc) => match (&rules).into(to) {
+                    Ok(folder) => self.download(&from, &paths, folder, Place::Pc, cx),
+                    Err(e) => no(self, format!("{e:#}"), cx),
+                },
+                _ => no(self, "Files go through this PC: download them first, then upload them here.".into(), cx),
+            };
         }
         let (op, busy) = if clip.cut { ("move", "Moving") } else { ("copy", "Copying") };
         let q = json!({ "op": op, "paths": clip.paths, "to": to });
@@ -385,7 +572,7 @@ impl Microman {
         let text = match place {
             _ if !trash => "There is no Recycle Bin for this folder, so it cannot be brought back.",
             Place::Pc => "It goes to the Recycle Bin.",
-            Place::Vm(_) => "It goes to the VM's trash.",
+            _ => "It goes to the VM's trash.",
         };
         let (app, place) = (cx.entity(), place.clone());
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -502,16 +689,16 @@ impl Microman {
         let t = cx.theme().clone();
         let Some(e) = &self.browser.edit else { return div().into_any_element() };
         // What was typed is kept, but not shown, while the VM is locked.
-        if let Place::Vm(name) = &e.place
-            && self.locked(name)
-        {
-            return self.locked_page(name, cx);
+        match &e.place {
+            Place::Vm(name) if self.locked(name) => return self.locked_page(name, cx),
+            Place::Far(_) if self.far_locked() => return self.locked_page(crate::credentials::STORE, cx),
+            _ => {}
         }
         let name = files::shown(e.path.rsplit(['/', '\\']).next().unwrap_or_default());
         let unsaved = self.unsaved(cx);
         let whose = match &e.place {
             Place::Pc => String::new(),
-            Place::Vm(vm) => format!("{vm}: "),
+            place => format!("{}: ", self.far_name(place)),
         };
         let actions = h_flex()
             .gap_2()
@@ -677,6 +864,18 @@ impl Microman {
             } else {
                 menu.item(item("Edit", "pencil", |this, place, row, window, cx| this.edit_file(place, row.path.clone(), window, cx)).disabled(several || link && place == Place::Pc))
             };
+            let menu = if place == Place::Pc {
+                menu
+            } else {
+                let menu = menu.item(PopupMenuItem::separator());
+                let menu = if row.is_folder() {
+                    menu.item(item("Upload files here", "upload", |this, place, row, window, cx| this.choose_upload(place, Some(row.path.clone()), false, window, cx)))
+                        .item(item("Upload a folder here", "folder-up", |this, place, row, window, cx| this.choose_upload(place, Some(row.path.clone()), true, window, cx)))
+                } else {
+                    menu
+                };
+                menu.item(item("Download", "download", |this, place, _, window, cx| this.choose_download(place, window, cx)).disabled(root || link))
+            };
             let menu = menu
                 .item(PopupMenuItem::separator())
                 .item(item("Cut", "scissors", |this, place, _, _, cx| this.take_files(place, true, cx)).disabled(fixed))
@@ -710,6 +909,7 @@ impl Microman {
             return line.child(field(n)).into_any_element();
         }
         let folder = row.is_folder();
+        let drop = (place.clone(), if folder { row.path.clone() } else { row.folder.clone() });
         let open = tree.is_some_and(|t| t.open.contains(&row.path));
         let picked = tree.is_some_and(|t| t.picked.contains(&row.path));
         let cut = self.browser.clip.as_ref().is_some_and(|c| c.cut && c.place == *place && c.paths.contains(&row.path));
@@ -754,6 +954,10 @@ impl Microman {
                     cx.notify();
                 }
             }))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                this.upload(&drop.0, drop.1.clone(), paths.paths().to_vec(), cx);
+            }))
             .context_menu(self.row_menu(place, row, cx))
             .into_any_element()
     }
@@ -761,16 +965,26 @@ impl Microman {
     fn tree_view(&self, place: Place, wide: bool, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         if let Some(why) = self.no_files(&place) {
+            if let Place::Far(id) = &place {
+                return self.link_view(id, cx);
+            }
             return div().p_4().child(note(why, &t));
         }
         let Some(tree) = self.browser.trees.get(&place) else { return div() };
         let count = self.rows(&place).len();
         let (keys, shown) = (place.clone(), place.clone());
-        let close = place.clone();
+        let (close, onto) = (place.clone(), place.clone());
+        let moving: Vec<_> = self.browser.moving.iter().filter(|m| m.place == place).map(|m| self.moving_view(m, cx)).collect();
         v_flex()
             .size_full()
             .when_some(self.browser.focus.clone(), |d, f| d.track_focus(&f))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.row_key(&keys, event, window, cx)))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                if let Some(to) = this.aim(&onto) {
+                    this.upload(&onto, to, paths.paths().to_vec(), cx);
+                }
+            }))
+            .children(moving)
             .when(!tree.busy.is_empty(), |d| d.child(div().px_3().py_2().text_sm().text_color(t.muted_foreground).child(tree.busy.clone())))
             .when(!tree.error.is_empty(), |d| {
                 d.child(
@@ -815,45 +1029,117 @@ impl Microman {
             .into_any_element()
     }
 
-    /// Beside a page about a VM: its files, or a strip to unfold them.
+    fn moving_view(&self, m: &Moving, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let (files, bytes, id) = (m.progress.files.load(Relaxed), m.progress.bytes.load(Relaxed), m.id);
+        h_flex()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .text_sm()
+            .child(spinner::Spinner::new().small())
+            .child(div().flex_1().min_w_0().truncate().child(m.title.clone()))
+            .child(div().flex_none().text_color(t.muted_foreground).child(format!("{files}, {}", size(bytes))))
+            .child(Button::new(("stop-moving", id as usize)).icon(icon("x")).xsmall().ghost().accessibility_label("Stop the transfer").tooltip("Stop").on_click(cx.listener(move |this, _, _, cx| {
+                for m in this.browser.moving.iter().filter(|m| m.id == id) {
+                    m.progress.stop.store(true, Relaxed);
+                }
+                cx.notify();
+            })))
+    }
+
+    /// Beside a page or a terminal: the files that belong to it, or a strip to unfold them.
     pub fn files_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = cx.theme().clone();
-        let name = self.panel_vm()?;
-        let turn = |id: &'static str, image: &str, label: &'static str| {
-            Button::new(id).icon(icon(image)).ghost().small().accessibility_label(label).tooltip(label).on_click(cx.listener(|this, _, _, cx| {
-                this.browser.shown = !this.browser.shown;
-                this.keep_files(cx);
-                cx.notify();
-            }))
-        };
-        let side = v_flex().h_full().flex_none().border_l_1().border_t_1().border_color(t.border).bg(t.sidebar);
-        if !self.browser.shown {
-            return Some(side.w(px(36.)).pt_2().items_center().child(turn("show-files", "folder-tree", "Show the VM's files")));
+        let place = self.panel_place()?;
+        if self.browser.shown {
+            return Some(self.files_side(place, self.panel_places(), cx));
         }
-        let (refresh, title) = (Place::Vm(name.clone()), format!("Files in {name}"));
-        Some(
-            side.w(px(320.))
-                .child(
-                    h_flex()
-                        .h(px(44.))
-                        .flex_none()
-                        .pl_3()
-                        .pr_1()
-                        .gap_1()
-                        .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(
-                            Button::new("refresh-vm-files").icon(icon("refresh-cw")).ghost().small().accessibility_label("Refresh the VM's files").tooltip("Refresh").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    if this.no_files(&refresh).is_none() {
-                                        this.read_open(&refresh, cx);
-                                    }
-                                }),
-                            ),
-                        )
-                        .child(turn("hide-files", "panel-right-close", "Hide the VM's files")),
-                )
-                .child(div().flex_1().min_h_0().child(self.tree_view(Place::Vm(name), false, cx))),
-        )
+        let side = v_flex().h_full().flex_none().border_l_1().border_t_1().border_color(t.border).bg(t.sidebar);
+        Some(side.w(px(36.)).pt_2().items_center().child(self.fold_button("show-files", "folder-tree", "Show the files", cx)))
+    }
+
+    fn fold_button(&self, id: &'static str, image: &str, label: &'static str, cx: &mut Context<Self>) -> Button {
+        Button::new(id).icon(icon(image)).ghost().small().accessibility_label(label).tooltip(label).on_click(cx.listener(|this, _, _, cx| {
+            this.browser.shown = !this.browser.shown;
+            this.keep_files(cx);
+            cx.notify();
+        }))
+    }
+
+    /// `others`: to choose from. Empty in a window of its own.
+    pub fn files_side(&self, place: Place, others: Vec<Place>, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let title = format!("Files in {}", self.far_name(&place));
+        let there = self.no_files(&place).is_none();
+        let picked = self.browser.trees.get(&place).is_some_and(|tree| {
+            let roots = self.roots(&place);
+            !tree.picked.is_empty() && !tree.picked.iter().any(|p| roots.iter().any(|(_, r)| r == p))
+        });
+        let tool = |id: &'static str, image: &str, label: &'static str| Button::new(id).icon(icon(image)).ghost().small().accessibility_label(label).tooltip(label);
+        let (refresh, down, app, up) = (place.clone(), place.clone(), cx.entity(), place.clone());
+        let head = h_flex().h(px(44.)).flex_none().pl_3().pr_1().gap_1();
+        let head = match others.len() {
+            0 | 1 => head.child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title)),
+            _ => {
+                let (app, now) = (cx.entity(), place.clone());
+                let all: Vec<_> = others.into_iter().map(|p| (self.far_name(&p), p)).collect();
+                head.child(div().flex_1().min_w_0().child(Button::new("choose-files").label(title).icon(icon("chevron-down")).ghost().small().accessibility_label("Choose whose files").dropdown_menu(move |menu, _, _| {
+                    all.iter().fold(menu, |menu, (name, place)| {
+                        let (app, place) = (app.clone(), place.clone());
+                        menu.item(PopupMenuItem::new(name.clone()).checked(place == now).on_click(move |_, _, cx| {
+                            app.update(cx, |this, cx| {
+                                this.browser.choice = Some(place.clone());
+                                this.keep_files(cx);
+                                cx.notify();
+                            })
+                        }))
+                    })
+                })))
+            }
+        };
+        let head = head.when(there, |d| {
+            d.child(tool("upload-files", "upload", "Upload to the picked folder").dropdown_menu(move |menu, _, _| {
+                [("Files", "file", false), ("Folder", "folder", true)].into_iter().fold(menu, |menu, (label, image, folders)| {
+                    let (app, place) = (app.clone(), up.clone());
+                    menu.item(PopupMenuItem::new(label).icon(icon(image)).on_click(move |_, window, cx| app.update(cx, |this, cx| this.choose_upload(&place, None, folders, window, cx))))
+                })
+            }))
+            .child(tool("download-files", "download", "Download what is picked").disabled(!picked).on_click(cx.listener(move |this, _, window, cx| this.choose_download(&down, window, cx))))
+            .child(tool("refresh-vm-files", "refresh-cw", "Refresh the files").on_click(cx.listener(move |this, _, _, cx| {
+                if this.no_files(&refresh).is_none() {
+                    this.read_open(&refresh, cx);
+                }
+            })))
+        });
+        let own = self.panel_place().as_ref() == Some(&place) && self.browser.shown;
+        v_flex()
+            .h_full()
+            .flex_none()
+            .border_l_1()
+            .border_t_1()
+            .border_color(t.border)
+            .bg(t.sidebar)
+            .w(px(320.))
+            .child(head.when(own, |d| d.child(self.fold_button("hide-files", "panel-right-close", "Hide the files", cx))))
+            .child(div().flex_1().min_h_0().child(self.tree_view(place, false, cx)))
+    }
+}
+
+/// Lets the user choose files or folders on this PC. Empty: nothing was chosen.
+fn choose(options: PathPromptOptions, cx: &mut Context<Microman>) -> impl Future<Output = Vec<PathBuf>> + 'static + use<> {
+    // A test cannot click in Windows' own dialog.
+    #[cfg(feature = "driver")]
+    let given = std::env::var("MICROMAN_TEST_CHOOSE").ok().and_then(|f| std::fs::read_to_string(f).ok());
+    #[cfg(not(feature = "driver"))]
+    let given: Option<String> = None;
+    let asked = given.is_none().then(|| cx.prompt_for_paths(options));
+    async move {
+        match (given, asked) {
+            (Some(paths), _) => paths.lines().map(PathBuf::from).collect(),
+            (None, Some(asked)) => asked.await.ok().and_then(Result::ok).flatten().unwrap_or_default(),
+            _ => vec![],
+        }
     }
 }
 

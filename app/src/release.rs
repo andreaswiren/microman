@@ -244,8 +244,8 @@ pub fn check(address: &str, safe: bool) -> Result<()> {
 /// Takes the ISO file out of a zip.
 pub fn unzip(zip: &Path) -> Result<PathBuf> {
     let mut archive = zip::ZipArchive::new(fs::File::open(zip)?)?;
-    let name = archive.file_names().find(|n| n.to_lowercase().ends_with(".iso")).context("there is no ISO file in it")?.to_owned();
-    let file = Path::new(&name).file_name().context("there is no ISO file in it")?;
+    let name = archive.file_names().filter_map(Result::ok).find(|n| n.to_lowercase().ends_with(".iso")).context("there is no ISO file in it")?.into_owned();
+    let file = Path::new(&*name).file_name().context("there is no ISO file in it")?;
     let to = zip.with_file_name(file);
     let part = PathBuf::from(format!("{}.part", to.display()));
     std::io::copy(&mut archive.by_name(&name)?, &mut fs::File::create(&part)?)?;

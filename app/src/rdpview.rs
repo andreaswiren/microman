@@ -31,6 +31,8 @@ pub fn tile_of(id: &str) -> String {
 pub struct Remote {
     pub id: String,
     session: Arc<Session>,
+    /// Also for its files.
+    login: (String, Zeroizing<String>),
     connected: bool,
     /// The open question about a passkey, and whether it is over.
     question: Option<(u64, Rc<Cell<bool>>)>,
@@ -43,6 +45,12 @@ pub struct Login {
     id: String,
     user: Entity<InputState>,
     password: Entity<InputState>,
+}
+
+impl Remote {
+    pub fn login(&self) -> (String, Zeroizing<String>) {
+        self.login.clone()
+    }
 }
 
 /// In groups of four, to compare it with the server's.
@@ -102,6 +110,7 @@ impl Microman {
     }
 
     fn begin_remote(&mut self, c: Connection, user: String, password: Zeroizing<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let login = (user.clone(), password.clone());
         let options = Options {
             host: c.host.clone(),
             port: c.port,
@@ -130,7 +139,7 @@ impl Microman {
         self.rdp_said.remove(&c.id);
         self.live.retain(|(n, _)| *n != tile);
         self.live.push((tile.clone(), cx.new(|cx| Live::remote(link.screen, changed, cx))));
-        self.remotes.push(Remote { id: c.id, session: link.session, connected: false, question: None, never: false, _listen });
+        self.remotes.push(Remote { id: c.id, session: link.session, login, connected: false, question: None, never: false, _listen });
         self.open_tiles(vec![tile], cx);
     }
 
@@ -220,6 +229,7 @@ impl Microman {
         if let Some((_, live)) = self.live.iter().find(|(n, _)| *n == tile) {
             live.update(cx, |live, _| live.let_go());
         }
+        self.unlink(id);
         for r in self.remotes.extract_if(.., |r| r.id == id) {
             r.question.into_iter().for_each(|q| q.1.set(true));
             r.session.close();
@@ -249,6 +259,9 @@ impl Microman {
             false => row("shield-check", "Certificate", format!("{}\nIf the server ever shows another one, the connection is refused.", groups(&c.host_key)), &t)
                 .child(Button::new("forget-key").label("Forget its certificate").small().on_click(cx.listener(move |this, _, _, cx| this.change_connection(n, cx, |c| c.host_key.clear())))),
         };
+        let files = (!c.files_key.is_empty()).then(|| {
+            row("folder-tree", "SSH key for its files", crate::ssh::fingerprint(&c.files_key), &t).child(Button::new("forget-files-key").label("Forget its SSH key").small().on_click(cx.listener(move |this, _, _, cx| this.change_connection(n, cx, |c| c.files_key.clear()))))
+        });
         let user = match (&c.user[..], self.credential(&c.credential).map(|k| &k.user[..])) {
             ("", Some(u)) if !u.is_empty() => format!("{u} (from the credential)"),
             ("", _) => "Asked for".into(),
@@ -284,10 +297,10 @@ impl Microman {
             .pt_1()
             .children(state.map(|s| card("State", &t, vec![row("activity", s, "", &t)])))
             .children(login)
-            .child(card("Server", &t, vec![row("server", "Address", "", &t).child(value(c.host.clone(), &t)), row("plug", "Port", "", &t).child(value(c.port.to_string(), &t)), known]))
+            .child(card("Server", &t, vec![row("server", "Address", "", &t).child(value(c.host.clone(), &t)), row("plug", "Port", "", &t).child(value(c.port.to_string(), &t)), known].into_iter().chain(files).collect()))
             .child(card("Login", &t, vec![row("user-round", "User name", "", &t).child(value(user, &t)), row("vault", "Credential", about, &t).child(self.credential_choice(c, cx))]))
             .child(card("Options", &t, options))
-            .child(note("Reaches your local network || They count from the next connection. RDP runs on this PC, not in a VM, so it can reach your local network. Sound, files and printers are not passed on.".into(), &t));
+            .child(note("Reaches your local network || They count from the next connection. RDP runs on this PC, not in a VM, so it can reach your local network. Sound and printers are not passed on. The files panel at the right edge shows its files.".into(), &t));
         let on = remote.is_some();
         let actions = h_flex()
             .gap_2()

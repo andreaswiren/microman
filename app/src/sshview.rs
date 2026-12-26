@@ -122,6 +122,9 @@ impl Microman {
         if (c.host.as_str(), c.port) != (host, number) {
             c.host_key.clear();
         }
+        if c.host != host {
+            c.files_key.clear();
+        }
         (c.host, c.port) = (host.to_owned(), number);
         c.user = in_user.map(str::to_owned).unwrap_or(user);
         c.name = if name.is_empty() { c.host.clone() } else { name.chars().filter(|c| !c.is_control()).take(60).collect() };
@@ -142,6 +145,8 @@ impl Microman {
                 all.len() - 1
             }
         };
+        let id = self.settings.connections[n].id.clone();
+        self.unlink(&id);
         self.save_settings(cx);
         self.go(Page::Ssh(n), cx);
     }

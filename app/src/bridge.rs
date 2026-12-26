@@ -419,11 +419,21 @@ fn unpack(from: impl Read, folder: &Path) -> Result<Vec<PathBuf>> {
         }
         drop(file);
         // Windows and Office then treat the file like a download.
-        let mut mark = target.into_os_string();
-        mark.push(":Zone.Identifier");
-        let _ = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        mark(&target);
     }
     Ok(tops)
+}
+
+/// Says that a file came from elsewhere. It keeps its time, which Windows would
+/// change with this.
+pub fn mark(file: &Path) {
+    let time = fs::metadata(file).and_then(|m| m.modified());
+    let mut mark = file.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    let _ = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    if let Ok(time) = time {
+        let _ = OpenOptions::new().write(true).open(file).and_then(|f| f.set_modified(time));
+    }
 }
 
 /// Never overwrites: Linux allows names that differ only in case.

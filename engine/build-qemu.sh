@@ -1,11 +1,17 @@
 # Builds the graphics library and the engine: build-qemu.sh SOURCE_FOLDER
+#
+# Only what Microman uses is built in: no window of its own, no VNC, no USB from
+# the PC, no network that reaches the PC's own network.
 set -e
-cd "$1"; export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1777269494
+cd "$(cygpath -u "$(cd "$1" && pwd -W)")"; export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1777269494
 if [ ! -f /ucrt64/lib/pkgconfig/virglrenderer.pc ]; then
   meson setup virgl-build virglrenderer --buildtype=release --prefix=/ucrt64 -Dvenus=true -Dvideo=true -Dtests=false
   ninja -C virgl-build -j 16; meson install -C virgl-build
 fi
 mkdir -p qemu-build; cd qemu-build
-[ -f build.ninja ] || ../qemu/configure --target-list=x86_64-softmmu --prefix=/ucrt64 --enable-whpx --enable-opengl \
-  --enable-virglrenderer --enable-slirp --enable-libusb --enable-tpm --enable-gnutls --disable-debug-info --disable-docs --disable-plugins
-ninja -j 16 qemu-system-x86_64.exe qemu-system-x86_64w.exe qemu-img.exe
+[ -f build.ninja ] || ../qemu/configure --target-list=x86_64-softmmu --prefix=/ucrt64 \
+  --enable-whpx --enable-opengl --enable-virglrenderer --enable-dbus-display --enable-tpm --enable-gnutls --enable-virtfs --enable-dsound --enable-zstd \
+  --disable-tcg --disable-sdl --disable-gtk --disable-vnc --disable-spice --disable-curses --disable-slirp --disable-libusb --disable-usb-redir --disable-smartcard \
+  --disable-libssh --disable-curl --disable-bzip2 --disable-dmg --disable-png --disable-nettle --disable-gcrypt --disable-guest-agent --disable-rust \
+  --disable-debug-info --disable-docs --disable-plugins --audio-drv-list=dsound
+ninja -j 12 qemu-system-x86_64.exe qemu-system-x86_64w.exe qemu-img.exe

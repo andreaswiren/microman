@@ -36,6 +36,8 @@ pub enum FromShell {
     Data(Vec<u8>),
     /// The user trusts this key of the server.
     HostKey(String),
+    /// The files of the computer it is logged in to.
+    Files(crate::sftp::Remote),
     /// Why it is over. Empty: as asked.
     Ended(String),
 }
@@ -45,6 +47,11 @@ pub enum FromShell {
 pub struct Out(later::Sender<FromShell>);
 
 impl Out {
+    /// What is said goes nowhere.
+    pub fn nobody() -> Self {
+        Out(later::channel(1).0)
+    }
+
     #[cfg(test)]
     pub fn pair() -> (Self, later::Receiver<FromShell>) {
         let (to, from) = later::channel(16);
@@ -116,6 +123,8 @@ pub struct Terminal {
 pub enum Said {
     Ended,
     HostKey(String),
+    /// It is logged in, and this gives the files there.
+    Files(crate::sftp::Remote),
     Wants(Wish),
 }
 
@@ -220,6 +229,7 @@ impl Terminal {
                 }
             }
             FromShell::HostKey(key) => cx.emit(Said::HostKey(key)),
+            FromShell::Files(files) => cx.emit(Said::Files(files)),
             FromShell::Ended(why) => {
                 self.ended = Some(why);
                 self.to = None;

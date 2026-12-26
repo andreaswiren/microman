@@ -15,12 +15,21 @@ pub struct Server {
     pub key: String,
     user: String,
     line: Vec<u8>,
+    /// The only folder that SFTP shows. None: there is no SFTP.
+    pub home: Option<std::path::PathBuf>,
+    sftp: std::collections::HashSet<ChannelId>,
+    channels: Arc<std::sync::Mutex<Vec<Channel<Msg>>>>,
 }
 
 impl Server {
     #[cfg(test)]
     pub fn letting_in(key: &str) -> Self {
         Server { key: key.to_owned(), ..Server::default() }
+    }
+
+    #[cfg(test)]
+    pub fn with_files(home: &std::path::Path) -> Self {
+        Server { home: Some(home.to_owned()), ..Server::default() }
     }
 }
 
@@ -43,7 +52,8 @@ impl Handler for Server {
         Ok(if good { Auth::Accept } else { no() })
     }
 
-    async fn channel_open_session(&mut self, _: Channel<Msg>, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
+    async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
+        self.channels.lock().unwrap().push(channel);
         reply.accept().await;
         Ok(())
     }
@@ -60,7 +70,25 @@ impl Handler for Server {
         session.data(channel, format!("[{columns}x{lines}]").into_bytes())
     }
 
+    async fn subsystem_request(&mut self, channel: ChannelId, name: &str, session: &mut Session) -> Result<(), Self::Error> {
+        let found = self.channels.lock().unwrap().extract_if(.., |c| c.id() == channel).next();
+        match (&self.home, found) {
+            (Some(home), Some(c)) if name == "sftp" => {
+                self.sftp.insert(channel);
+                session.channel_success(channel)?;
+                russh_sftp::server::run(c.into_stream(), crate::sftp_server::Folder::new(home)).await;
+                Ok(())
+            }
+            _ => session.channel_failure(channel),
+        }
+    }
+
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        if self.sftp.contains(&channel) {
+            return Ok(());
+        }
+        // Nobody reads what waits for a terminal.
+        self.channels.lock().unwrap().retain(|c| c.id() != channel);
         for &b in data {
             if b != b'\r' {
                 self.line.push(b);
@@ -97,6 +125,6 @@ pub async fn serve(listener: tokio::net::TcpListener, server: Server) {
 pub fn run(port: u16) {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("threads");
     runtime.block_on(async {
-        serve(tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("a free port"), Server::default()).await;
+        serve(tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("a free port"), Server { home: std::env::var_os("MICROMAN_TEST_SFTP").map(Into::into), ..Server::default() }).await;
     });
 }

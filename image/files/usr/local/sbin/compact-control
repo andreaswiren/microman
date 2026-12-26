@@ -3,7 +3,7 @@
 
 One JSON object per line over a virtio-serial port that only the launcher on
 the Windows side can open. Requests carry an "id"; replies repeat it:
-  {"id":1,"op":"exec","cmd":"uname -a","user":"lxqt"}
+  {"id":1,"op":"exec","cmd":"uname -a","user":"lxqt","input":"what it reads"}
   {"id":2,"op":"sync","want":[<catalog entry>...],"drop":[<catalog entry>...]}
   {"id":3,"op":"update"}
   {"id":4,"op":"info"}
@@ -168,9 +168,13 @@ class Request:
     def say(self, text):
         self.reply(out=text + "\n")
 
-    def run(self, argv, env=None, check=True):
-        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    def run(self, argv, env=None, check=True, given=None):
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL if given is None else subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, env=env or ENV, cwd="/")
+        if given is not None:
+            # Only for programs that read all of it before they print much.
+            with contextlib.suppress(OSError), p.stdin:
+                p.stdin.write(given.encode())
         while chunk := p.stdout.read1(32768):
             self.reply(out=chunk.decode("utf-8", "replace"))
         rc = p.wait()
@@ -197,7 +201,7 @@ class Request:
             env.update(HOME=f"/home/{user}", USER=user, DISPLAY=":0", XDG_RUNTIME_DIR="/run/user/1000",
                        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus")
             argv = ["setpriv", "--reuid", user, "--regid", user, "--init-groups"] + argv
-        return {"rc": self.run(argv, env, check=False)}
+        return {"rc": self.run(argv, env, check=False, given=self.msg.get("input"))}
 
     def op_terminal(self):
         name = self.msg["session"]

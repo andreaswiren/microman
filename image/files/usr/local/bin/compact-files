@@ -16,6 +16,7 @@ import urllib.parse
 
 MOST = 2000  # entries of one folder
 LARGEST = 1 << 20  # bytes of a file to edit
+PART = 2 << 20  # bytes of a file in one answer
 HOME = os.path.expanduser("~")
 TRASH = HOME + "/.local/share/Trash"
 
@@ -122,8 +123,39 @@ def op_write(q):
     return {"time": str(os.stat(path).st_mtime_ns)}
 
 
+def op_get(q):
+    """A part of a file for Windows."""
+    fd = os.open(path_ok(q["path"]), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with open(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Wrong("this is not a file")
+        f.seek(q["at"])
+        data = f.read(PART)
+    return {"data": base64.b64encode(data).decode(), "end": len(data) < PART}
+
+
+def op_put(q):
+    """A part of a file from Windows, under a name that nothing else has."""
+    path = path_ok(q["path"])
+    with open(os.open(path, os.O_WRONLY | os.O_NOFOLLOW | (0 if q["at"] else os.O_CREAT | os.O_EXCL), 0o666), "wb") as f:
+        f.seek(q["at"])
+        f.write(base64.b64decode(q["data"]))
+    return {}
+
+
+def op_place(q):
+    """All parts are there: the file gets its name."""
+    to = free(path_ok(q["to"]), name_ok(q["name"]))
+    if q.get("time"):
+        os.utime(path_ok(q["path"]), (q["time"], q["time"]))
+    os.rename(path_ok(q["path"]), to)
+    return {"path": to}
+
+
 def op_new(q):
     path = os.path.join(path_ok(q["path"]), name_ok(q["name"]))
+    if q.get("free"):
+        path = free(*os.path.split(path))
     if q["dir"]:
         os.mkdir(path)
     else:
@@ -202,7 +234,7 @@ def op_delete(q):
 def main():
     try:
         q = json.load(sys.stdin)
-        answer = {"ok": {"list": op_list, "read": op_read, "write": op_write, "new": op_new, "rename": op_rename,
+        answer = {"ok": {"list": op_list, "read": op_read, "write": op_write, "get": op_get, "put": op_put, "place": op_place, "new": op_new, "rename": op_rename,
                          "copy": op_copy, "move": op_move, "delete": op_delete}[q["op"]](q)}
     except Wrong as e:
         answer = {"error": str(e)}

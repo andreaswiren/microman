@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -16,9 +16,11 @@ use serde_json::{Value, json};
 use uds_windows::UnixStream;
 
 /// Entries of one folder.
-const MOST: usize = 2000;
+pub const MOST: usize = 2000;
 /// Bytes of a file to edit.
 const LARGEST: u64 = 1 << 20;
+/// Bytes of a file in one answer.
+const PART: u64 = 2 << 20;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Entry {
@@ -94,7 +96,7 @@ fn within(path: &Path, any: &[PathBuf]) -> bool {
 
 impl Rules {
     /// The path without links, if it may be seen.
-    fn see(&self, path: &str) -> Result<PathBuf> {
+    pub fn see(&self, path: &str) -> Result<PathBuf> {
         let path = Path::new(path);
         ensure!(path.is_absolute() && !path.components().any(|c| c == Component::ParentDir), "this is not a full path");
         // The thing itself is not followed, only the way to it.
@@ -112,7 +114,7 @@ impl Rules {
     }
 
     /// A folder to put something in.
-    fn into(&self, path: &str) -> Result<PathBuf> {
+    pub fn into(&self, path: &str) -> Result<PathBuf> {
         let full = self.see(path)?;
         ensure!(!is_link(&full)? && full.is_dir(), "this is not a folder");
         ensure!(!self.is_fixed(&full), "VMs use this folder, so it cannot be changed here");
@@ -130,7 +132,7 @@ impl Rules {
     }
 }
 
-fn is_link(path: &Path) -> Result<bool> {
+pub fn is_link(path: &Path) -> Result<bool> {
     Ok(fs::symlink_metadata(path)?.is_symlink())
 }
 
@@ -145,7 +147,7 @@ pub fn check_name(name: &str) -> Result<&str> {
 }
 
 /// The name, or "name (2)" if it is taken.
-fn free(folder: &Path, name: &OsStr) -> PathBuf {
+pub fn free(folder: &Path, name: &OsStr) -> PathBuf {
     let name = Path::new(name);
     let base = name.file_stem().unwrap_or_default().to_string_lossy();
     let end = name.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
@@ -214,10 +216,23 @@ fn text<'a>(q: &'a Value, name: &str) -> Result<&'a str> {
     q[name].as_str().context("the request is not complete")
 }
 
+/// The file that parts are written to.
+fn part(rules: &Rules, q: &Value) -> Result<PathBuf> {
+    let path = Path::new(text(q, "path")?);
+    let name = path.file_name().and_then(OsStr::to_str).context("this is not a full path")?;
+    Ok(rules.into(&path.parent().context("this is not a full path")?.to_string_lossy())?.join(check_name(name)?))
+}
+
 /// The same requests as compact-files, for folders on this PC.
 pub fn answer(q: &Value, rules: &Rules) -> Result<Value> {
     let paths = || q["paths"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    let plain = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    let plain = |p: &Path| {
+        let p = p.to_string_lossy();
+        match p.strip_prefix(r"\\?\UNC\") {
+            Some(p) => format!(r"\\{p}"),
+            None => p.trim_start_matches(r"\\?\").to_owned(),
+        }
+    };
     Ok(match text(q, "op")? {
         "list" => {
             let folder = rules.see(text(q, "path")?)?;
@@ -263,8 +278,35 @@ pub fn answer(q: &Value, rules: &Rules) -> Result<Value> {
             result?;
             json!({ "time": stamp(&fs::metadata(&path)?) })
         }
+        "get" => {
+            let path = rules.see(text(q, "path")?)?;
+            ensure!(fs::symlink_metadata(&path)?.is_file(), "this is not a file");
+            let mut file = fs::File::open(&path)?;
+            file.seek(SeekFrom::Start(q["at"].as_u64().unwrap_or(0)))?;
+            let mut data = vec![];
+            file.take(PART).read_to_end(&mut data)?;
+            json!({ "data": BASE64_STANDARD.encode(&data), "end": (data.len() as u64) < PART })
+        }
+        "put" => {
+            let (path, at) = (part(rules, q)?, q["at"].as_u64().unwrap_or(0));
+            let mut file = if at == 0 { fs::File::create_new(&path)? } else { fs::OpenOptions::new().write(true).open(&path)? };
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&BASE64_STANDARD.decode(text(q, "data")?)?)?;
+            json!({})
+        }
+        "place" => {
+            let path = part(rules, q)?;
+            let to = free(&rules.into(text(q, "to")?)?, OsStr::new(check_name(text(q, "name")?)?));
+            if let Some(time) = q["time"].as_u64() {
+                let _ = fs::OpenOptions::new().write(true).open(&path)?.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(time.min(1 << 34)));
+            }
+            fs::rename(&path, &to)?;
+            json!({ "path": plain(&to) })
+        }
         "new" => {
-            let path = rules.into(text(q, "path")?)?.join(check_name(text(q, "name")?)?);
+            let folder = rules.into(text(q, "path")?)?;
+            let name = check_name(text(q, "name")?)?;
+            let path = if q["free"] == true { free(&folder, OsStr::new(name)) } else { folder.join(name) };
             if q["dir"] == true {
                 fs::create_dir(&path)?;
             } else {

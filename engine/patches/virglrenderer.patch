@@ -1,0 +1,2077 @@
+diff --git a/src/mesa/util/os_file.c b/src/mesa/util/os_file.c
+index f35b516..e381948 100644
+--- a/src/mesa/util/os_file.c
++++ b/src/mesa/util/os_file.c
+@@ -108,15 +108,21 @@ os_fd_is_handle_token(int fd)
+ HANDLE
+ os_get_win32_handle_from_fd(int fd)
+ {
+-   intptr_t crt_handle = _get_osfhandle(fd);
+-   if (crt_handle != -1)
+-      return (HANDLE)crt_handle;
+-
+    os_win32_handle_ensure_init();
+    EnterCriticalSection(&os_win32_handle_mutex);
+    const ptrdiff_t idx = os_win32_handle_find_index_locked(fd);
+    HANDLE handle = idx >= 0 ? os_win32_handles[idx].handle : INVALID_HANDLE_VALUE;
+    LeaveCriticalSection(&os_win32_handle_mutex);
++   if (idx >= 0)
++      return handle;
++
++   /* Tokens are not CRT file descriptors. Even a stale token must not reach
++    * _get_osfhandle: UCRT invokes its invalid-parameter handler for it. */
++   if (fd < 0 || fd >= 0x40000000) {
++      errno = EBADF;
++      return INVALID_HANDLE_VALUE;
++   }
++   handle = (HANDLE)_get_osfhandle(fd);
+    return handle;
+ }
+ 
+@@ -144,6 +150,10 @@ os_close_fd(int fd)
+    }
+    LeaveCriticalSection(&os_win32_handle_mutex);
+ 
++   if (fd < 0 || fd >= 0x40000000) {
++      errno = EBADF;
++      return -1;
++   }
+    return _close(fd);
+ }
+ #else
+@@ -178,7 +188,15 @@ os_dupfd_cloexec(int fd)
+          return -1;
+       }
+ 
+-      return os_wrap_win32_handle(dup_handle);
++      const int token = os_wrap_win32_handle(dup_handle);
++      if (token < 0)
++         CloseHandle(dup_handle);
++      return token;
++   }
++
++   if (fd < 0 || fd >= 0x40000000) {
++      errno = EBADF;
++      return -1;
+    }
+ 
+    /*
+diff --git a/src/mman_win32.c b/src/mman_win32.c
+index 9462cef..361f4fc 100644
+--- a/src/mman_win32.c
++++ b/src/mman_win32.c
+@@ -26,6 +26,7 @@
+ #include <io.h>
+ 
+ #include "mman_win32.h"
++#include "mesa/util/os_file.h"
+ 
+ #ifndef FILE_MAP_EXECUTE
+ #define FILE_MAP_EXECUTE    0x0020
+@@ -116,12 +117,10 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fildes, intptr_t off
+    if ((flags & MAP_ANONYMOUS) != 0) {
+       h = INVALID_HANDLE_VALUE;
+    } else {
+-      h = (HANDLE)_get_osfhandle(fildes);
++      h = os_get_win32_handle_from_fd(fildes);
+       if (h == INVALID_HANDLE_VALUE) {
+-         /* fildes may be a raw HANDLE (e.g. from CreateFileMapping passed as int
+-          * through the Venus proxy protocol). Try using it directly.
+-          */
+-         h = (HANDLE)(intptr_t)fildes;
++         errno = EBADF;
++         return MAP_FAILED;
+       }
+    }
+ 
+diff --git a/src/proxy/proxy_server.c b/src/proxy/proxy_server.c
+index c97d8cb..ecfb712 100644
+--- a/src/proxy/proxy_server.c
++++ b/src/proxy/proxy_server.c
+@@ -6,6 +6,7 @@
+ #include "proxy_server.h"
+ 
+ #ifdef _WIN32
++#include <winsock2.h>
+ #include <windows.h>
+ #include <errno.h>
+ #include <io.h>
+@@ -77,6 +78,10 @@ struct server_context_worker {
+    char name[32];
+    uint32_t name_len;
+    int socket_fd;
++   /* Set by server_destroy_worker to stop the worker. */
++   HANDLE stop_event;
++   /* Completion event for the worker's own socket transfers. */
++   WSAEVENT io_event;
+ 
+    /* shared memory for timeline seqnos (mapped by proxy_context) */
+    void *shmem_ptr;
+@@ -132,15 +137,73 @@ server_send_all(int fd, const void *data, size_t len)
+    return true;
+ }
+ 
++/*
++ * Socket transfers of a context worker.
++ *
++ * Only server_destroy_worker closes a worker's socket, after the worker has
++ * exited, so the handle value cannot be reused while the worker may still use
++ * it. To stop a worker, the server sets stop_event instead. Each transfer is
++ * overlapped and waits for its completion or for stop_event; a stopped
++ * transfer is cancelled, and waited for, before it returns. A worker that is
++ * busy in a command when the stop comes sees it before its next transfer.
++ * shutdown() is no substitute: on Windows it does not wake a blocked recv
++ * while QEMU's end of the socket is still open.
++ */
++static bool
++server_worker_transfer(struct server_context_worker *w, bool out,
++                       void *data, size_t len)
++{
++   const SOCKET s = (SOCKET)w->socket_fd;
++   char *p = data;
++   while (len > 0) {
++      if (WaitForSingleObject(w->stop_event, 0) != WAIT_TIMEOUT)
++         return false;
++
++      WSABUF buf = { .len = (ULONG)len, .buf = p };
++      WSAOVERLAPPED ov = { .hEvent = w->io_event };
++      DWORD flags = 0;
++      WSAResetEvent(w->io_event);
++      const int ret = out ? WSASend(s, &buf, 1, NULL, 0, &ov, NULL)
++                          : WSARecv(s, &buf, 1, NULL, &flags, &ov, NULL);
++      if (ret == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING)
++         return false;
++
++      const HANDLE events[2] = { w->stop_event, w->io_event };
++      const DWORD woken = WaitForMultipleObjects(2, events, FALSE, INFINITE);
++      if (woken != WAIT_OBJECT_0 + 1)
++         CancelIoEx((HANDLE)s, (LPOVERLAPPED)&ov);
++
++      DWORD got = 0;
++      const BOOL done = WSAGetOverlappedResult(s, &ov, &got, TRUE, &flags);
++      if (!done || woken != WAIT_OBJECT_0 + 1 || got == 0)
++         return false;
++      p += got;
++      len -= got;
++   }
++   return true;
++}
++
++static bool
++server_worker_recv(struct server_context_worker *w, void *data, size_t len)
++{
++   return server_worker_transfer(w, false, data, len);
++}
++
++static bool
++server_worker_send(struct server_context_worker *w, const void *data, size_t len)
++{
++   return server_worker_transfer(w, true, (void *)data, len);
++}
++
+ static bool
+-server_recv_with_fds(int fd, void *data, size_t size,
++server_recv_with_fds(struct server_context_worker *w, void *data, size_t size,
+                      int *fds, int max_fds, int *out_fd_count)
+ {
+-   if (!server_recv_all(fd, data, size))
++   if (!server_worker_recv(w, data, size))
+       return false;
+ 
+    uint32_t fd_count = 0;
+-   if (!server_recv_all(fd, &fd_count, sizeof(fd_count)))
++   if (!server_worker_recv(w, &fd_count, sizeof(fd_count)))
+       return false;
+ 
+    if ((int)fd_count > max_fds) {
+@@ -149,7 +212,7 @@ server_recv_with_fds(int fd, void *data, size_t size,
+    }
+ 
+    if (fd_count > 0) {
+-      if (!server_recv_all(fd, fds, sizeof(int) * fd_count))
++      if (!server_worker_recv(w, fds, sizeof(int) * fd_count))
+          return false;
+    }
+ 
+@@ -158,9 +221,19 @@ server_recv_with_fds(int fd, void *data, size_t size,
+ }
+ 
+ static bool
+-server_send_reply(int fd, const void *data, size_t size)
++server_send_reply(struct server_context_worker *w, const void *data, size_t size)
+ {
+-   return server_send_all(fd, data, size);
++   return server_worker_send(w, data, size);
++}
++
++static bool
++server_send_reply_with_fd(struct server_context_worker *w, const void *data,
++                          size_t size, int fd)
++{
++   const uint32_t count = 1;
++   return server_worker_send(w, data, size) &&
++          server_worker_send(w, &count, sizeof(count)) &&
++          server_worker_send(w, &fd, sizeof(fd));
+ }
+ 
+ static bool
+@@ -271,7 +344,7 @@ server_context_worker_thread(void *arg)
+ 
+    while (true) {
+       struct render_context_op_header hdr;
+-      if (!server_recv_all(w->socket_fd, &hdr, sizeof(hdr))) {
++      if (!server_worker_recv(w, &hdr, sizeof(hdr))) {
+          break;
+       }
+ 
+@@ -283,20 +356,20 @@ server_context_worker_thread(void *arg)
+           */
+          uint32_t init_flags;
+          size_t init_shmem_size;
+-         if (!server_recv_all(w->socket_fd, &init_flags, sizeof(init_flags)))
++         if (!server_worker_recv(w, &init_flags, sizeof(init_flags)))
+             goto done;
+-         if (!server_recv_all(w->socket_fd, &init_shmem_size, sizeof(init_shmem_size)))
++         if (!server_worker_recv(w, &init_shmem_size, sizeof(init_shmem_size)))
+             goto done;
+ 
+          int fds[2];
+          uint32_t fd_count = 0;
+-         if (!server_recv_all(w->socket_fd, &fd_count, sizeof(fd_count)))
++         if (!server_worker_recv(w, &fd_count, sizeof(fd_count)))
+             goto done;
+          if (fd_count < 1 || fd_count > 2) {
+             proxy_log("server worker: bad fd count %u for INIT", fd_count);
+             goto done;
+          }
+-         if (!server_recv_all(w->socket_fd, fds, sizeof(int) * fd_count))
++         if (!server_worker_recv(w, fds, sizeof(int) * fd_count))
+             goto done;
+ 
+          w->shmem_fd = fds[0];
+@@ -340,7 +413,7 @@ server_context_worker_thread(void *arg)
+             uint32_t size;
+             char cmd[256];
+          } cmd_body;
+-         if (!server_recv_all(w->socket_fd, &cmd_body,
++         if (!server_worker_recv(w, &cmd_body,
+                               sizeof(cmd_body.size) + sizeof(cmd_body.cmd)))
+             goto done;
+ 
+@@ -352,7 +425,7 @@ server_context_worker_thread(void *arg)
+                goto done;
+             memcpy(large_cmd, cmd_body.cmd, sizeof(cmd_body.cmd));
+             size_t remain = cmd_body.size - sizeof(cmd_body.cmd);
+-            if (!server_recv_all(w->socket_fd,
++            if (!server_worker_recv(w,
+                                  (char *)large_cmd + sizeof(cmd_body.cmd),
+                                  remain)) {
+                free(large_cmd);
+@@ -376,7 +449,7 @@ server_context_worker_thread(void *arg)
+             uint32_t ring_index;
+             uint32_t seqno;
+          } fence_body;
+-         if (!server_recv_all(w->socket_fd, &fence_body, sizeof(fence_body)))
++         if (!server_worker_recv(w, &fence_body, sizeof(fence_body)))
+             goto done;
+ 
+          mtx_lock(&state->renderer_mutex);
+@@ -396,10 +469,10 @@ server_context_worker_thread(void *arg)
+          uint64_t blob_id;
+          uint64_t blob_size;
+          uint32_t blob_flags;
+-         if (!server_recv_all(w->socket_fd, &res_id, sizeof(res_id)) ||
+-             !server_recv_all(w->socket_fd, &blob_id, sizeof(blob_id)) ||
+-             !server_recv_all(w->socket_fd, &blob_size, sizeof(blob_size)) ||
+-             !server_recv_all(w->socket_fd, &blob_flags, sizeof(blob_flags)))
++         if (!server_worker_recv(w, &res_id, sizeof(res_id)) ||
++             !server_worker_recv(w, &blob_id, sizeof(blob_id)) ||
++             !server_worker_recv(w, &blob_size, sizeof(blob_size)) ||
++             !server_worker_recv(w, &blob_flags, sizeof(blob_flags)))
+             goto done;
+ 
+          struct render_context_op_create_resource_reply reply = {
+@@ -417,10 +490,9 @@ server_context_worker_thread(void *arg)
+ 
+          if (!ok || res_fd < 0) {
+             reply.fd_type = VIRGL_RESOURCE_FD_INVALID;
+-            server_send_reply(w->socket_fd, &reply, sizeof(reply));
++            server_send_reply(w, &reply, sizeof(reply));
+          } else {
+-            server_send_reply_with_fds(w->socket_fd, &reply, sizeof(reply),
+-                                       &res_fd, 1);
++            server_send_reply_with_fd(w, &reply, sizeof(reply), res_fd);
+          }
+          break;
+       }
+@@ -434,7 +506,7 @@ server_context_worker_thread(void *arg)
+ 
+          int fds[1];
+          int fd_count;
+-         if (!server_recv_with_fds(w->socket_fd, &imp_body, sizeof(imp_body),
++         if (!server_recv_with_fds(w, &imp_body, sizeof(imp_body),
+                                    fds, 1, &fd_count))
+             goto done;
+ 
+@@ -454,7 +526,7 @@ server_context_worker_thread(void *arg)
+          struct {
+             uint32_t res_id;
+          } destroy_body;
+-         if (!server_recv_all(w->socket_fd, &destroy_body, sizeof(destroy_body)))
++         if (!server_worker_recv(w, &destroy_body, sizeof(destroy_body)))
+             goto done;
+ 
+          mtx_lock(&state->renderer_mutex);
+@@ -484,22 +556,50 @@ done:
+    if (w->shmem_ptr)
+       UnmapViewOfFile(w->shmem_ptr);
+ 
+-   closesocket((SOCKET)w->socket_fd);
++   /* The socket is closed by server_destroy_worker, not here. */
+    return 0;
+ }
+ 
++/*
++ * Stops a worker that has already been unlinked from state->workers.
++ *
++ * Call it without workers_mutex held. The worker's vkr_context_destroy joins
++ * the context's queue threads, and a queue thread retiring a fence takes
++ * workers_mutex in server_retire_fence_cb. Joining the worker with the mutex
++ * held deadlocks the server thread, and with it QEMU's main loop, which waits
++ * for the server's reply to the next context creation.
++ *
++ * The worker's socket is closed only here, once the worker has exited; see
++ * server_worker_transfer for how the worker is stopped. The worker used to
++ * close it as well, after the server had closed it to wake the worker, which
++ * could close an unrelated handle that reused the value.
++ */
+ static void
+-server_destroy_worker(struct server_thread_state *state,
+-                      struct server_context_worker *w)
++server_destroy_worker(struct server_context_worker *w)
+ {
+-   /* Close our end; worker thread will exit when recv fails */
+-   closesocket((SOCKET)w->socket_fd);
++   SetEvent(w->stop_event);
+    thrd_join(w->thread, NULL);
+-
+-   list_del(&w->head);
++   closesocket((SOCKET)w->socket_fd);
++   CloseHandle(w->stop_event);
++   WSACloseEvent(w->io_event);
+    free(w);
+ }
+ 
++static void
++server_destroy_all_workers(struct server_thread_state *state)
++{
++   struct list_head doomed;
++   list_inithead(&doomed);
++
++   mtx_lock(&state->workers_mutex);
++   list_splicetail(&state->workers, &doomed);
++   list_inithead(&state->workers);
++   mtx_unlock(&state->workers_mutex);
++
++   list_for_each_entry_safe(struct server_context_worker, w, &doomed, head)
++      server_destroy_worker(w);
++}
++
+ /*
+  * Server main thread — handles client protocol messages.
+  *
+@@ -560,12 +660,20 @@ server_main_thread(void *arg)
+          w->socket_fd = socket_fds[0];
+          w->shmem_fd = -1;
+          w->fence_eventfd = -1;
++         w->stop_event = CreateEventA(NULL, TRUE, FALSE, NULL);
++         w->io_event = WSACreateEvent();
+ 
+-         int ret = thrd_create(&w->thread, server_context_worker_thread, w);
++         int ret = thrd_error;
++         if (w->stop_event && w->io_event != WSA_INVALID_EVENT)
++            ret = thrd_create(&w->thread, server_context_worker_thread, w);
+          if (ret != thrd_success) {
+             proxy_log("server thread: failed to create worker thread");
+             closesocket((SOCKET)socket_fds[0]);
+             closesocket((SOCKET)socket_fds[1]);
++            if (w->stop_event)
++               CloseHandle(w->stop_event);
++            if (w->io_event != WSA_INVALID_EVENT)
++               WSACloseEvent(w->io_event);
+             free(w);
+             struct render_client_op_create_context_reply reply = { .ok = false };
+             server_send_reply_with_fds(state->socket_fd, &reply, sizeof(reply),
+@@ -593,17 +701,15 @@ server_main_thread(void *arg)
+          mtx_lock(&state->workers_mutex);
+          struct server_context_worker *w = server_find_worker(state, ctx_id);
+          if (w)
+-            server_destroy_worker(state, w);
++            list_del(&w->head);
+          mtx_unlock(&state->workers_mutex);
++         if (w)
++            server_destroy_worker(w);
+          break;
+       }
+ 
+       case RENDER_CLIENT_OP_RESET: {
+-         mtx_lock(&state->workers_mutex);
+-         list_for_each_entry_safe(struct server_context_worker, w,
+-                                  &state->workers, head)
+-            server_destroy_worker(state, w);
+-         mtx_unlock(&state->workers_mutex);
++         server_destroy_all_workers(state);
+          break;
+       }
+ 
+@@ -620,11 +726,7 @@ done:
+    proxy_log("server thread: exiting");
+ 
+    /* Clean up remaining workers */
+-   mtx_lock(&state->workers_mutex);
+-   list_for_each_entry_safe(struct server_context_worker, w,
+-                            &state->workers, head)
+-      server_destroy_worker(state, w);
+-   mtx_unlock(&state->workers_mutex);
++   server_destroy_all_workers(state);
+ 
+    if (state->vkr_initialized)
+       vkr_renderer_fini();
+diff --git a/src/venus/vkr_buffer.c b/src/venus/vkr_buffer.c
+index 2d12eba..192da9e 100644
+--- a/src/venus/vkr_buffer.c
++++ b/src/venus/vkr_buffer.c
+@@ -6,8 +6,49 @@
+ #include "vkr_buffer.h"
+ 
+ #include "vkr_buffer_gen.h"
++#include "vkr_device_memory.h"
+ #include "vkr_physical_device.h"
+ 
++#ifdef _WIN32
++static void
++vkr_buffer_merge_requirements(struct vkr_device *dev, VkMemoryRequirements *plain,
++                              const VkMemoryRequirements *host)
++{
++   uint32_t host_visible = 0;
++   const VkPhysicalDeviceMemoryProperties *props = &dev->physical_device->memory_properties;
++   for (uint32_t i = 0; i < props->memoryTypeCount; i++)
++      if (props->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++         host_visible |= 1u << i;
++   plain->size = MAX2(plain->size, host->size);
++   plain->alignment = MAX2(plain->alignment, host->alignment);
++   plain->memoryTypeBits = (plain->memoryTypeBits & ~host_visible) |
++                          (host->memoryTypeBits & host_visible);
++}
++
++bool
++vkr_buffer_select_host_memory(struct vkr_buffer *obj, bool host)
++{
++   if (!obj->plain_buffer)
++      return true; /* Explicit external resource: preserve its existing handle. */
++   VkBuffer selected = host ? obj->host_buffer : obj->plain_buffer;
++   if (!selected)
++      return false;
++   obj->base.handle.buffer = selected;
++   return true;
++}
++
++void
++vkr_buffer_release_alternate(struct vkr_device *dev, struct vkr_buffer *obj)
++{
++   if (!obj->plain_buffer)
++      return;
++   VkBuffer other = obj->base.handle.buffer == obj->plain_buffer
++      ? obj->host_buffer : obj->plain_buffer;
++   if (other)
++      dev->proc_table.DestroyBuffer(dev->base.handle.device, other, NULL);
++}
++#endif
++
+ static VkExternalMemoryHandleTypeFlags
+ vkr_buffer_get_host_external_handle_types(struct vkr_device *dev)
+ {
+@@ -55,7 +96,8 @@ vkr_buffer_prepare_external_create_info(struct vkr_device *dev,
+    *external_info_storage = (VkExternalMemoryBufferCreateInfo){
+       .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+       .pNext = (void *)create_info->pNext,
+-      .handleTypes = host_handle_types,
++      .handleTypes = dev->physical_device->host_external_memory_host
++         ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT : host_handle_types,
+    };
+    create_info->pNext = (void *)external_info_storage;
+    *in_out_create_info = create_info;
+@@ -95,17 +137,47 @@ vkr_dispatch_vkCreateBuffer(struct vn_dispatch_context *dispatch,
+    VkExternalMemoryBufferCreateInfo external_info_storage;
+    const VkBufferCreateInfo *create_info = args->pCreateInfo;
+ 
+-   vkr_buffer_prepare_external_create_info(dev, &create_info, &create_info_storage,
+-                                           &external_info_storage);
+-   ((struct vn_command_vkCreateBuffer *)args)->pCreateInfo = create_info;
++   bool dual = false;
++#ifdef _WIN32
++   dual = dev->physical_device->host_external_memory_host &&
++      !vkr_find_struct(create_info->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO) &&
++      !(create_info->flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT);
++#endif
++   if (!dual)
++      vkr_buffer_prepare_external_create_info(dev, &create_info, &create_info_storage,
++                                              &external_info_storage);
++   args->pCreateInfo = create_info;
++   struct vkr_buffer *obj = vkr_buffer_create_and_add(dispatch->data, args);
++#ifdef _WIN32
++   if (obj && dual) {
++      obj->plain_buffer = obj->base.handle.buffer;
++      vkr_buffer_prepare_external_create_info(dev, &create_info, &create_info_storage,
++                                              &external_info_storage);
++      VkResult ret = dev->proc_table.CreateBuffer(dev->base.handle.device,
++         create_info, NULL, &obj->host_buffer);
++      VkMemoryRequirements host_req = {0};
++      if (ret == VK_SUCCESS)
++         dev->proc_table.GetBufferMemoryRequirements(dev->base.handle.device,
++            obj->host_buffer, &host_req);
++      dev->proc_table.GetBufferMemoryRequirements(dev->base.handle.device,
++         obj->plain_buffer, &obj->combined_requirements);
++      vkr_buffer_merge_requirements(dev, &obj->combined_requirements, &host_req);
++   }
++#else
++   (void)obj;
++#endif
+ 
+-   vkr_buffer_create_and_add(dispatch->data, args);
+ }
+ 
+ static void
+ vkr_dispatch_vkDestroyBuffer(struct vn_dispatch_context *dispatch,
+                              struct vn_command_vkDestroyBuffer *args)
+ {
++#ifdef _WIN32
++   struct vkr_buffer *obj = vkr_buffer_from_handle(args->buffer);
++   if (obj)
++      vkr_buffer_release_alternate(vkr_device_from_handle(args->device), obj);
++#endif
+    vkr_buffer_destroy_and_remove(dispatch->data, args);
+ }
+ 
+@@ -117,8 +189,16 @@ vkr_dispatch_vkGetBufferMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++#ifdef _WIN32
++   struct vkr_buffer *obj = vkr_buffer_from_handle(args->buffer);
++#endif
+    vn_replace_vkGetBufferMemoryRequirements_args_handle(args);
+    vk->GetBufferMemoryRequirements(args->device, args->buffer, args->pMemoryRequirements);
++#ifdef _WIN32
++   if (obj->plain_buffer)
++      *(args->pMemoryRequirements) = obj->combined_requirements;
++#endif
++
+ }
+ 
+ static void
+@@ -129,8 +209,28 @@ vkr_dispatch_vkGetBufferMemoryRequirements2(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++#ifdef _WIN32
++   struct vkr_buffer *obj = vkr_buffer_from_handle(args->pInfo->buffer);
++#endif
+    vn_replace_vkGetBufferMemoryRequirements2_args_handle(args);
+    vk->GetBufferMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
++#ifdef _WIN32
++   if (obj->plain_buffer) {
++      args->pMemoryRequirements->memoryRequirements = obj->combined_requirements;
++      VkMemoryDedicatedRequirements *out = vkr_find_struct(args->pMemoryRequirements->pNext,
++         VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS);
++      VkBuffer other = obj->base.handle.buffer == obj->plain_buffer ? obj->host_buffer : obj->plain_buffer;
++      if (out && other) {
++         VkMemoryDedicatedRequirements dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
++         VkMemoryRequirements2 req = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated};
++         VkBufferMemoryRequirementsInfo2 info = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2, .buffer = other};
++         vk->GetBufferMemoryRequirements2(args->device, &info, &req);
++         out->requiresDedicatedAllocation |= dedicated.requiresDedicatedAllocation;
++         out->prefersDedicatedAllocation |= dedicated.prefersDedicatedAllocation;
++      }
++   }
++#endif
++
+ }
+ 
+ static void
+@@ -140,6 +240,14 @@ vkr_dispatch_vkBindBufferMemory(UNUSED struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++#ifdef _WIN32
++      struct vkr_buffer *obj = vkr_buffer_from_handle(args->buffer);
++      struct vkr_device_memory *memory = vkr_device_memory_from_handle(args->memory);
++      if (!vkr_buffer_select_host_memory(obj, memory && memory->host_memory)) {
++         args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++         return;
++      }
++#endif
+    vn_replace_vkBindBufferMemory_args_handle(args);
+    args->ret =
+       vk->BindBufferMemory(args->device, args->buffer, args->memory, args->memoryOffset);
+@@ -152,6 +260,16 @@ vkr_dispatch_vkBindBufferMemory2(UNUSED struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++#ifdef _WIN32
++   for (uint32_t i = 0; i < args->bindInfoCount; i++) {
++      struct vkr_buffer *obj = vkr_buffer_from_handle(args->pBindInfos[i].buffer);
++      struct vkr_device_memory *memory = vkr_device_memory_from_handle(args->pBindInfos[i].memory);
++      if (!vkr_buffer_select_host_memory(obj, memory && memory->host_memory)) {
++         args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++         return;
++      }
++   }
++#endif
+    vn_replace_vkBindBufferMemory2_args_handle(args);
+    args->ret = vk->BindBufferMemory2(args->device, args->bindInfoCount, args->pBindInfos);
+ }
+@@ -201,9 +319,36 @@ vkr_dispatch_vkGetDeviceBufferMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   VkDeviceBufferMemoryRequirements info = *args->pInfo;
++   VkBufferCreateInfo create_info;
++   VkExternalMemoryBufferCreateInfo external_info;
++   bool dual = false;
++#ifdef _WIN32
++   dual = dev->physical_device->host_external_memory_host &&
++      !vkr_find_struct(info.pCreateInfo->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO) &&
++      !(info.pCreateInfo->flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT);
++#endif
++   if (!dual)
++      vkr_buffer_prepare_external_create_info(dev, &info.pCreateInfo, &create_info, &external_info);
++   args->pInfo = &info;
+    vn_replace_vkGetDeviceBufferMemoryRequirements_args_handle(args);
+-   vk->GetDeviceBufferMemoryRequirements(args->device, args->pInfo,
+-                                         args->pMemoryRequirements);
++   vk->GetDeviceBufferMemoryRequirements(args->device, args->pInfo, args->pMemoryRequirements);
++#ifdef _WIN32
++   if (dual) {
++      VkMemoryDedicatedRequirements dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
++      VkMemoryRequirements2 host_req = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated};
++      vkr_buffer_prepare_external_create_info(dev, &info.pCreateInfo, &create_info, &external_info);
++      vk->GetDeviceBufferMemoryRequirements(args->device, &info, &host_req);
++      vkr_buffer_merge_requirements(dev, &args->pMemoryRequirements->memoryRequirements, &host_req.memoryRequirements);
++      VkMemoryDedicatedRequirements *out = vkr_find_struct(args->pMemoryRequirements->pNext,
++         VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS);
++      if (out) {
++         out->requiresDedicatedAllocation |= dedicated.requiresDedicatedAllocation;
++         out->prefersDedicatedAllocation |= dedicated.prefersDedicatedAllocation;
++      }
++   }
++#endif
++
+ }
+ 
+ void
+diff --git a/src/venus/vkr_buffer.h b/src/venus/vkr_buffer.h
+index d1575b5..a44ac00 100644
+--- a/src/venus/vkr_buffer.h
++++ b/src/venus/vkr_buffer.h
+@@ -10,6 +10,12 @@
+ 
+ struct vkr_buffer {
+    struct vkr_object base;
++#ifdef _WIN32
++   VkBuffer plain_buffer;
++   VkBuffer host_buffer;
++   VkMemoryRequirements combined_requirements;
++#endif
++
+ };
+ VKR_DEFINE_OBJECT_CAST(buffer, VK_OBJECT_TYPE_BUFFER, VkBuffer)
+ 
+@@ -18,6 +24,11 @@ struct vkr_buffer_view {
+ };
+ VKR_DEFINE_OBJECT_CAST(buffer_view, VK_OBJECT_TYPE_BUFFER_VIEW, VkBufferView)
+ 
++#ifdef _WIN32
++bool vkr_buffer_select_host_memory(struct vkr_buffer *obj, bool host);
++void vkr_buffer_release_alternate(struct vkr_device *dev, struct vkr_buffer *obj);
++#endif
++
+ void
+ vkr_context_init_buffer_dispatch(struct vkr_context *ctx);
+ 
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index a79fe2f..1593065 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -338,6 +338,15 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
+       return false;
+    }
+ 
++   if (blob.type == VIRGL_RESOURCE_FD_SHM) {
++      if (!vkr_context_import_resource_from_shm(ctx, res_id, blob_size, blob.u.fd)) {
++         os_close_fd(blob.u.fd);
++         return false;
++      }
++      *out_blob = blob;
++      return true;
++   }
++
+    /* If memory might get exported, store a dup'ed fd in vkr_resource for:
+     * - vkAllocateMemory for dma_buf import
+     * - vkGetMemoryFdPropertiesKHR for dma_buf fd properties query
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index e5d603d..07cd7dd 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -13,6 +13,8 @@
+ #include "vkr_context.h"
+ #include "vkr_descriptor_set.h"
+ #include "vkr_device_memory.h"
++#include "vkr_buffer.h"
++#include "vkr_image.h"
+ #include "vkr_physical_device.h"
+ #include "vkr_queue.h"
+ #include "vkr_win32_shim.h"
+@@ -119,6 +121,9 @@ vkr_device_init_proc_table(struct vkr_device *dev,
+                                   api_version, &ext_table, &dev->proc_table);
+ 
+ #ifdef _WIN32
++   if (dev->physical_device->host_external_memory_host)
++      dev->GetMemoryHostPointerPropertiesEXT = (PFN_vkGetMemoryHostPointerPropertiesEXT)
++         vk->GetDeviceProcAddr(dev->base.handle.device, "vkGetMemoryHostPointerPropertiesEXT");
+    if (dev->physical_device->host_external_memory_win32) {
+       dev->GetMemoryWin32HandleKHR =
+          (PFN_vkGetMemoryWin32HandleKHR)vk->GetDeviceProcAddr(dev->base.handle.device,
+@@ -367,7 +372,7 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    /* append extensions for our own use */
+    const char **exts = NULL;
+    uint32_t guest_ext_count = args->pCreateInfo->enabledExtensionCount;
+-   uint32_t ext_count = guest_ext_count + 6;
++   uint32_t ext_count = guest_ext_count + 7;
+    exts = malloc(sizeof(*exts) * ext_count);
+    if (!exts) {
+       args->ret = VK_ERROR_OUT_OF_HOST_MEMORY;
+@@ -384,6 +389,10 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+          exts[host_ext_count++] = host_name;
+    }
+ 
++   if (physical_dev->host_external_memory_host &&
++       !vkr_device_has_extension(exts, host_ext_count, "VK_EXT_external_memory_host"))
++      exts[host_ext_count++] = "VK_EXT_external_memory_host";
++
+    if (physical_dev->host_external_memory_win32) {
+       if (!vkr_device_has_extension(exts, host_ext_count, "VK_KHR_external_memory_win32"))
+          exts[host_ext_count++] = "VK_KHR_external_memory_win32";
+@@ -546,9 +555,15 @@ vkr_device_object_destroy(struct vkr_context *ctx,
+          vk->FreeMemory(device, obj->handle.device_memory, NULL);
+          break;
+       case VK_OBJECT_TYPE_BUFFER:
++#ifdef _WIN32
++         vkr_buffer_release_alternate(dev, (struct vkr_buffer *)obj);
++#endif
+          vk->DestroyBuffer(device, obj->handle.buffer, NULL);
+          break;
+       case VK_OBJECT_TYPE_IMAGE:
++#ifdef _WIN32
++         vkr_image_release_alternate(dev, (struct vkr_image *)obj);
++#endif
+          vk->DestroyImage(device, obj->handle.image, NULL);
+          break;
+       case VK_OBJECT_TYPE_EVENT:
+@@ -616,6 +631,10 @@ vkr_device_object_destroy(struct vkr_context *ctx,
+    /* always cleanup vkr allocs */
+    switch (obj->type) {
+    case VK_OBJECT_TYPE_DEVICE_MEMORY:
++#ifdef _WIN32
++      if (!ctx->on_worker_thread)
++         ((struct vkr_device_memory *)obj)->host_memory = NULL;
++#endif
+       vkr_device_memory_release((struct vkr_device_memory *)obj);
+       break;
+    case VK_OBJECT_TYPE_DESCRIPTOR_POOL:
+@@ -646,8 +665,12 @@ vkr_device_destroy(struct vkr_context *ctx, struct vkr_device *dev, bool destroy
+    if (!list_is_empty(&dev->objects))
+       vkr_log("destroying device with valid objects");
+ 
+-   /* only wait if on workder thread to prepare for vk obj cleanup */
+-   if (ctx->on_worker_thread) {
++   bool has_host_memory = false;
++#ifdef _WIN32
++   has_host_memory = dev->host_memories != NULL;
++#endif
++   /* Imported host addresses must survive all GPU work and driver teardown. */
++   if (ctx->on_worker_thread || has_host_memory) {
+       VkResult result = vk->DeviceWaitIdle(device);
+       if (result != VK_SUCCESS)
+          vkr_log("vkDeviceWaitIdle(%p) failed(%d)", dev, (int32_t)result);
+@@ -684,8 +707,11 @@ vkr_device_destroy(struct vkr_context *ctx, struct vkr_device *dev, bool destroy
+    mtx_destroy(&dev->free_sync_mutex);
+    mtx_destroy(&dev->vk_api_mutex);
+ 
+-   if (destroy_vk || ctx->on_worker_thread)
++   if (destroy_vk || ctx->on_worker_thread || has_host_memory)
+       vk->DestroyDevice(device, NULL);
++#ifdef _WIN32
++   vkr_device_memory_release_host_backings(dev);
++#endif
+ 
+    list_del(&dev->base.track_head);
+ 
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index e907038..e296416 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -41,6 +41,8 @@ struct vkr_device {
+    struct vn_device_proc_table proc_table;
+ 
+ #ifdef _WIN32
++   PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT;
++   struct vkr_host_memory *host_memories;
+    PFN_vkGetMemoryWin32HandleKHR GetMemoryWin32HandleKHR;
+    PFN_vkGetMemoryWin32HandlePropertiesKHR GetMemoryWin32HandlePropertiesKHR;
+    PFN_vkGetFenceWin32HandleKHR GetFenceWin32HandleKHR;
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 7c168fb..4be15d3 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -22,6 +22,8 @@ static inline int getpagesize(void) {
+ 
+ #include "vkr_device_memory_gen.h"
+ #include "vkr_physical_device.h"
++#include "vkr_buffer.h"
++#include "vkr_image.h"
+ 
+ static bool
+ vkr_get_fd_info_from_resource_info(struct vkr_context *ctx,
+@@ -308,6 +310,87 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
+ 
+ #endif /* ENABLE_GBM_ALLOCATION */
+ 
++#ifdef _WIN32
++static void
++vkr_host_memory_destroy(struct vkr_host_memory *host)
++{
++   if (!host)
++      return;
++   if (host->mapping)
++      UnmapViewOfFile(host->mapping);
++   if (host->fd >= 0)
++      os_close_fd(host->fd);
++   free(host);
++}
++
++void
++vkr_device_memory_release_host_backings(struct vkr_device *dev)
++{
++   while (dev->host_memories) {
++      struct vkr_host_memory *host = dev->host_memories;
++      dev->host_memories = host->next;
++      vkr_host_memory_destroy(host);
++   }
++}
++
++static VkResult
++vkr_host_memory_create(struct vkr_device *dev, VkMemoryAllocateInfo *info,
++                        struct vkr_host_memory **out_host,
++                        VkImportMemoryHostPointerInfoEXT *import)
++{
++   const uint64_t alignment = MAX2(dev->physical_device->min_host_pointer_alignment,
++                                   (uint64_t)getpagesize());
++   if (!alignment || info->allocationSize > SIZE_MAX - (alignment - 1))
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   const uint64_t size = (info->allocationSize + alignment - 1) / alignment * alignment;
++   if (!size || !dev->GetMemoryHostPointerPropertiesEXT)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   struct vkr_host_memory *host = calloc(1, sizeof(*host));
++   if (!host)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   host->fd = -1;
++   HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
++                                       (DWORD)(size >> 32), (DWORD)size, NULL);
++   if (!section) {
++      free(host);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   host->mapping = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size);
++   if (!host->mapping || (uintptr_t)host->mapping % alignment) {
++      CloseHandle(section);
++      vkr_host_memory_destroy(host);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   host->fd = os_wrap_win32_handle(section);
++   if (host->fd < 0) {
++      CloseHandle(section);
++      vkr_host_memory_destroy(host);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++
++   VkMemoryHostPointerPropertiesEXT props = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
++   };
++   VkResult ret = dev->GetMemoryHostPointerPropertiesEXT(dev->base.handle.device,
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host->mapping, &props);
++   if (ret != VK_SUCCESS || !(props.memoryTypeBits & (1u << info->memoryTypeIndex))) {
++      vkr_host_memory_destroy(host);
++      return ret != VK_SUCCESS ? ret : VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   }
++   *import = (VkImportMemoryHostPointerInfoEXT){
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
++      .pNext = info->pNext,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++      .pHostPointer = host->mapping,
++   };
++   info->allocationSize = size;
++   info->pNext = import;
++   *out_host = host;
++   return VK_SUCCESS;
++}
++#endif
++
+ static void
+ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+                               struct vn_command_vkAllocateMemory *args)
+@@ -373,6 +456,16 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    int udmabuf_fd = -1;
+    void *gbm_bo = NULL;
+    VkExportMemoryAllocateInfo local_export_info;
++#ifdef _WIN32
++   struct vkr_host_memory *host_memory = NULL;
++   VkImportMemoryHostPointerInfoEXT local_host_import;
++   if (physical_dev->host_external_memory_host && !might_export && !res_info &&
++       (property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
++      args->ret = vkr_host_memory_create(dev, alloc_info, &host_memory, &local_host_import);
++      if (args->ret != VK_SUCCESS)
++         return;
++   } else
++#endif
+    if ((property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && !res_info) {
+       /* An implementation can support dma_buf import along with opaque fd export/import.
+        * If the client driver is using external memory and requesting dma_buf, without
+@@ -489,8 +582,27 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    }
+ #endif
+ 
++#ifdef _WIN32
++   VkMemoryDedicatedAllocateInfo *dedicated = vkr_find_struct(alloc_info->pNext,
++      VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
++   if (dedicated) {
++      bool valid = true;
++      if (dedicated->buffer)
++         valid = vkr_buffer_select_host_memory(vkr_buffer_from_handle(dedicated->buffer), host_memory != NULL);
++      if (dedicated->image)
++         valid = valid && vkr_image_select_host_memory(vkr_image_from_handle(dedicated->image), host_memory != NULL);
++      if (!valid) {
++         vkr_host_memory_destroy(host_memory);
++         args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++         return;
++      }
++   }
++#endif
+    struct vkr_device_memory *mem = vkr_device_memory_create_and_add(ctx, args);
+    if (!mem) {
++#ifdef _WIN32
++      vkr_host_memory_destroy(host_memory);
++#endif
+       if (local_import_info.fd >= 0)
+          os_close_fd(local_import_info.fd);
+ #ifdef _WIN32
+@@ -504,6 +616,15 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    }
+ 
+    mem->device = dev;
++#ifdef _WIN32
++   mem->host_memory = host_memory;
++   if (host_memory) {
++      mtx_lock(&dev->object_mutex);
++      host_memory->next = dev->host_memories;
++      dev->host_memories = host_memory;
++      mtx_unlock(&dev->object_mutex);
++   }
++#endif
+    mem->might_export = might_export;
+    mem->property_flags = property_flags;
+    mem->valid_fd_types = valid_fd_types;
+@@ -522,8 +643,11 @@ vkr_dispatch_vkFreeMemory(struct vn_dispatch_context *dispatch,
+    if (!mem)
+       return;
+ 
++   struct vkr_device *dev = mem->device;
++   /* Free the imported Vulkan memory before releasing its host address. */
++   vkr_device_memory_destroy_driver_handle(dispatch->data, args);
+    vkr_device_memory_release(mem);
+-   vkr_device_memory_destroy_and_remove(dispatch->data, args);
++   vkr_device_remove_object(dispatch->data, dev, &mem->base);
+ }
+ 
+ static void
+@@ -633,6 +757,19 @@ vkr_context_init_device_memory_dispatch(struct vkr_context *ctx)
+ void
+ vkr_device_memory_release(struct vkr_device_memory *mem)
+ {
++#ifdef _WIN32
++   if (mem->host_memory) {
++      mtx_lock(&mem->device->object_mutex);
++      struct vkr_host_memory **link = &mem->device->host_memories;
++      while (*link && *link != mem->host_memory)
++         link = &(*link)->next;
++      assert(*link == mem->host_memory);
++      *link = mem->host_memory->next;
++      mtx_unlock(&mem->device->object_mutex);
++      vkr_host_memory_destroy(mem->host_memory);
++      mem->host_memory = NULL;
++   }
++#endif
+    if (mem->gbm_bo)
+       vkr_gbm_bo_destroy(mem->gbm_bo);
+    if (mem->udmabuf_fd >= 0)
+@@ -670,6 +807,26 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+                                       : VIRGL_RENDERER_MAP_CACHE_WC;
+    }
+ 
++#ifdef _WIN32
++   if (mem->host_memory) {
++      if (blob_size > mem->allocation_size ||
++          (blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE)) {
++         vkr_log("internal host allocation cannot satisfy this blob export");
++         return false;
++      }
++      int fd = os_dupfd_cloexec(mem->host_memory->fd);
++      if (fd < 0)
++         return false;
++      mem->exported = true;
++      *out_blob = (struct virgl_context_blob){
++         .type = VIRGL_RESOURCE_FD_SHM,
++         .u.fd = fd,
++         .map_info = map_info,
++      };
++      return true;
++   }
++#endif
++
+    const bool can_export_dma_buf = mem->valid_fd_types & (1 << VIRGL_RESOURCE_FD_DMABUF);
+    const bool can_export_opaque = mem->valid_fd_types & (1 << VIRGL_RESOURCE_FD_OPAQUE);
+    enum virgl_resource_fd_type fd_type;
+diff --git a/src/venus/vkr_device_memory.h b/src/venus/vkr_device_memory.h
+index 6e4e12e..1c8b239 100644
+--- a/src/venus/vkr_device_memory.h
++++ b/src/venus/vkr_device_memory.h
+@@ -9,11 +9,22 @@
+ #include "vkr_common.h"
+ 
+ struct gbm_bo;
++#ifdef _WIN32
++struct vkr_host_memory {
++   struct vkr_host_memory *next;
++   int fd;
++   void *mapping;
++};
++void vkr_device_memory_release_host_backings(struct vkr_device *dev);
++#endif
+ 
+ struct vkr_device_memory {
+    struct vkr_object base;
+ 
+    struct vkr_device *device;
++#ifdef _WIN32
++   struct vkr_host_memory *host_memory;
++#endif
+ 
+    bool might_export;
+ 
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index e149902..035de43 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -6,6 +6,7 @@
+ #include "vkr_image.h"
+ 
+ #include "vkr_image_gen.h"
++#include "vkr_device_memory.h"
+ #include "vkr_device.h"
+ #include "vkr_physical_device.h"
+ 
+@@ -13,6 +14,130 @@
+ #define DRM_FORMAT_MOD_LINEAR 0ULL
+ #endif
+ 
++#ifdef _WIN32
++static bool
++vkr_image_needs_host_backing(struct vkr_device *dev, const VkImageCreateInfo *info)
++{
++   return dev->physical_device->host_external_memory_host &&
++      !vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO) &&
++      !(info->flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT);
++}
++
++static bool
++vkr_image_supports_host_backing(struct vkr_device *dev, const VkImageCreateInfo *info)
++{
++   if (!vkr_image_needs_host_backing(dev, info))
++      return false;
++   /* A single selected handle cannot represent independently bound planes.
++    * Keep disjoint images on their plain backing and query each plane as-is.
++    */
++   if (info->flags & VK_IMAGE_CREATE_DISJOINT_BIT)
++      return false;
++   /* Only forward create-info chains valid for the format capability query.
++    * Unknown creation parameters must not imply host-import support.
++    */
++   for (const VkBaseInStructure *next = info->pNext; next; next = next->pNext)
++      if (next->sType != VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO &&
++          next->sType != VK_STRUCTURE_TYPE_IMAGE_STENCIL_USAGE_CREATE_INFO)
++         return false;
++
++   struct vkr_physical_device *physical = dev->physical_device;
++   VkPhysicalDeviceExternalImageFormatInfo external = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
++      .pNext = info->pNext,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++   };
++   VkPhysicalDeviceImageFormatInfo2 query = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++      .pNext = &external,
++      .format = info->format,
++      .type = info->imageType,
++      .tiling = info->tiling,
++      .usage = info->usage,
++      .flags = info->flags,
++   };
++   VkExternalImageFormatProperties external_props = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
++   };
++   VkImageFormatProperties2 props = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++      .pNext = &external_props,
++   };
++   VkResult ret = physical->proc_table.GetPhysicalDeviceImageFormatProperties2(
++      physical->base.handle.physical_device, &query, &props);
++   const VkExternalMemoryProperties *memory = &external_props.externalMemoryProperties;
++   const VkImageFormatProperties *limits = &props.imageFormatProperties;
++   return ret == VK_SUCCESS &&
++      (memory->externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) &&
++      (memory->compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) &&
++      info->extent.width <= limits->maxExtent.width &&
++      info->extent.height <= limits->maxExtent.height &&
++      info->extent.depth <= limits->maxExtent.depth &&
++      info->mipLevels <= limits->maxMipLevels &&
++      info->arrayLayers <= limits->maxArrayLayers &&
++      (info->samples & limits->sampleCounts);
++}
++
++static void
++vkr_image_merge_requirements(struct vkr_device *dev, VkMemoryRequirements *plain,
++                              const VkMemoryRequirements *host)
++{
++   uint32_t host_visible = 0;
++   const VkPhysicalDeviceMemoryProperties *props = &dev->physical_device->memory_properties;
++   for (uint32_t i = 0; i < props->memoryTypeCount; i++)
++      if (props->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++         host_visible |= 1u << i;
++   plain->size = MAX2(plain->size, host->size);
++   plain->alignment = MAX2(plain->alignment, host->alignment);
++   plain->memoryTypeBits = (plain->memoryTypeBits & ~host_visible) |
++                          (host->memoryTypeBits & host_visible);
++}
++
++bool
++vkr_image_select_host_memory(struct vkr_image *obj, bool host)
++{
++   if (!obj->plain_image)
++      return true; /* Explicit external resource: preserve its existing handle. */
++   VkImage selected = host ? obj->host_image : obj->plain_image;
++   if (!selected)
++      return false;
++   obj->base.handle.image = selected;
++   return true;
++}
++
++void
++vkr_image_release_alternate(struct vkr_device *dev, struct vkr_image *obj)
++{
++   if (!obj->plain_image)
++      return;
++   VkImage other = obj->base.handle.image == obj->plain_image
++      ? obj->host_image : obj->plain_image;
++   if (other)
++      dev->proc_table.DestroyImage(dev->base.handle.device, other, NULL);
++}
++
++static void
++vkr_image_prepare_host_create_info(struct vkr_device *dev,
++                                  const VkImageCreateInfo **info,
++                                  VkImageCreateInfo *storage,
++                                  VkExternalMemoryImageCreateInfo *external)
++{
++   if (!dev->physical_device->host_external_memory_host)
++      return;
++   if (vkr_find_struct((*info)->pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO))
++      return;
++   *storage = **info;
++   *external = (VkExternalMemoryImageCreateInfo){
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .pNext = storage->pNext,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++   };
++   storage->pNext = external;
++   *info = storage;
++}
++
++#endif
++
+ static void
+ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+                            struct vn_command_vkCreateImage *args)
+@@ -74,6 +199,24 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+ #endif
+ 
+    struct vkr_image *img = vkr_image_create_and_add(dispatch->data, args);
++#ifdef _WIN32
++   if (img && vkr_image_needs_host_backing(dev, args->pCreateInfo)) {
++      img->plain_image = img->base.handle.image;
++      if (vkr_image_supports_host_backing(dev, args->pCreateInfo)) {
++         VkImageCreateInfo host_info;
++         VkExternalMemoryImageCreateInfo host_external;
++         const VkImageCreateInfo *info = args->pCreateInfo;
++         vkr_image_prepare_host_create_info(dev, &info, &host_info, &host_external);
++         VkResult ret = dev->proc_table.CreateImage(dev->base.handle.device,
++            info, NULL, &img->host_image);
++         if (ret != VK_SUCCESS)
++            img->host_image = VK_NULL_HANDLE;
++      }
++      /* Requirements are queried on demand, never with the legacy query here:
++       * it is illegal for disjoint images and cannot represent their planes.
++       */
++   }
++#endif
+ #ifdef _WIN32
+    if (img && shim_linear)
+       img->dma_buf_shim_linear = true;
+@@ -86,6 +229,11 @@ static void
+ vkr_dispatch_vkDestroyImage(struct vn_dispatch_context *dispatch,
+                             struct vn_command_vkDestroyImage *args)
+ {
++#ifdef _WIN32
++   struct vkr_image *obj = vkr_image_from_handle(args->image);
++   if (obj)
++      vkr_image_release_alternate(vkr_device_from_handle(args->device), obj);
++#endif
+    vkr_image_destroy_and_remove(dispatch->data, args);
+ }
+ 
+@@ -97,8 +245,24 @@ vkr_dispatch_vkGetImageMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++#ifdef _WIN32
++   struct vkr_image *obj = vkr_image_from_handle(args->image);
++#endif
+    vn_replace_vkGetImageMemoryRequirements_args_handle(args);
++#ifdef _WIN32
++   if (obj->plain_image)
++      args->image = obj->plain_image;
++#endif
+    vk->GetImageMemoryRequirements(args->device, args->image, args->pMemoryRequirements);
++#ifdef _WIN32
++   if (obj->plain_image) {
++      VkMemoryRequirements host_req = {0};
++      if (obj->host_image)
++         vk->GetImageMemoryRequirements(args->device, obj->host_image, &host_req);
++      vkr_image_merge_requirements(dev, args->pMemoryRequirements, &host_req);
++   }
++#endif
++
+ }
+ 
+ static void
+@@ -109,8 +273,36 @@ vkr_dispatch_vkGetImageMemoryRequirements2(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++#ifdef _WIN32
++   struct vkr_image *obj = vkr_image_from_handle(args->pInfo->image);
++#endif
+    vn_replace_vkGetImageMemoryRequirements2_args_handle(args);
+-   vk->GetImageMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
++   VkImageMemoryRequirementsInfo2 info = *args->pInfo;
++#ifdef _WIN32
++   if (obj->plain_image)
++      info.image = obj->plain_image;
++#endif
++   vk->GetImageMemoryRequirements2(args->device, &info, args->pMemoryRequirements);
++#ifdef _WIN32
++   if (obj->plain_image) {
++      VkMemoryDedicatedRequirements dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
++      VkMemoryRequirements2 host_req = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated};
++      if (obj->host_image) {
++         /* Preserve the full input chain, including any plane selection. */
++         info.image = obj->host_image;
++         vk->GetImageMemoryRequirements2(args->device, &info, &host_req);
++      }
++      vkr_image_merge_requirements(dev, &args->pMemoryRequirements->memoryRequirements,
++                                   &host_req.memoryRequirements);
++      VkMemoryDedicatedRequirements *out = vkr_find_struct(args->pMemoryRequirements->pNext,
++         VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS);
++      if (out) {
++         out->requiresDedicatedAllocation |= dedicated.requiresDedicatedAllocation;
++         out->prefersDedicatedAllocation |= dedicated.prefersDedicatedAllocation;
++      }
++   }
++#endif
++
+ }
+ 
+ static void
+@@ -148,6 +340,14 @@ vkr_dispatch_vkBindImageMemory(UNUSED struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++#ifdef _WIN32
++      struct vkr_image *obj = vkr_image_from_handle(args->image);
++      struct vkr_device_memory *memory = vkr_device_memory_from_handle(args->memory);
++      if (!vkr_image_select_host_memory(obj, memory && memory->host_memory)) {
++         args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++         return;
++      }
++#endif
+    vn_replace_vkBindImageMemory_args_handle(args);
+    args->ret =
+       vk->BindImageMemory(args->device, args->image, args->memory, args->memoryOffset);
+@@ -160,6 +360,16 @@ vkr_dispatch_vkBindImageMemory2(UNUSED struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++#ifdef _WIN32
++   for (uint32_t i = 0; i < args->bindInfoCount; i++) {
++      struct vkr_image *obj = vkr_image_from_handle(args->pBindInfos[i].image);
++      struct vkr_device_memory *memory = vkr_device_memory_from_handle(args->pBindInfos[i].memory);
++      if (!vkr_image_select_host_memory(obj, memory && memory->host_memory)) {
++         args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++         return;
++      }
++   }
++#endif
+    vn_replace_vkBindImageMemory2_args_handle(args);
+    args->ret = vk->BindImageMemory2(args->device, args->bindInfoCount, args->pBindInfos);
+ }
+@@ -319,9 +529,30 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
++   VkDeviceImageMemoryRequirements info = *args->pInfo;
+    vn_replace_vkGetDeviceImageMemoryRequirements_args_handle(args);
+-   vk->GetDeviceImageMemoryRequirements(args->device, args->pInfo,
+-                                        args->pMemoryRequirements);
++   vk->GetDeviceImageMemoryRequirements(args->device, &info, args->pMemoryRequirements);
++#ifdef _WIN32
++   if (vkr_image_needs_host_backing(dev, info.pCreateInfo)) {
++      VkMemoryDedicatedRequirements dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
++      VkMemoryRequirements2 host_req = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated};
++      if (vkr_image_supports_host_backing(dev, info.pCreateInfo)) {
++         VkImageCreateInfo create_info;
++         VkExternalMemoryImageCreateInfo external_info;
++         vkr_image_prepare_host_create_info(dev, &info.pCreateInfo, &create_info, &external_info);
++         /* The copied info retains planeAspect for disjoint queries. */
++         vk->GetDeviceImageMemoryRequirements(args->device, &info, &host_req);
++      }
++      vkr_image_merge_requirements(dev, &args->pMemoryRequirements->memoryRequirements, &host_req.memoryRequirements);
++      VkMemoryDedicatedRequirements *out = vkr_find_struct(args->pMemoryRequirements->pNext,
++         VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS);
++      if (out) {
++         out->requiresDedicatedAllocation |= dedicated.requiresDedicatedAllocation;
++         out->prefersDedicatedAllocation |= dedicated.prefersDedicatedAllocation;
++      }
++   }
++#endif
++
+ }
+ 
+ static void
+diff --git a/src/venus/vkr_image.h b/src/venus/vkr_image.h
+index 8cddf84..ed4842b 100644
+--- a/src/venus/vkr_image.h
++++ b/src/venus/vkr_image.h
+@@ -10,6 +10,11 @@
+ 
+ struct vkr_image {
+    struct vkr_object base;
++#ifdef _WIN32
++   VkImage plain_image;
++   VkImage host_image;
++#endif
++
+ 
+ #ifdef _WIN32
+    /* Set when the image was created through the VK_EXT_image_drm_format_modifier
+@@ -42,6 +47,11 @@ VKR_DEFINE_OBJECT_CAST(sampler_ycbcr_conversion,
+                        VK_OBJECT_TYPE_SAMPLER_YCBCR_CONVERSION,
+                        VkSamplerYcbcrConversion)
+ 
++#ifdef _WIN32
++bool vkr_image_select_host_memory(struct vkr_image *obj, bool host);
++void vkr_image_release_alternate(struct vkr_device *dev, struct vkr_image *obj);
++#endif
++
+ void
+ vkr_context_init_image_dispatch(struct vkr_context *ctx);
+ 
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index ac4477b..7e8d511 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -4,6 +4,9 @@
+  */
+ 
+ #include "vkr_physical_device.h"
++#ifdef _WIN32
++#include <windows.h>
++#endif
+ 
+ #include "venus-protocol/vn_protocol_renderer_device.h"
+ 
+@@ -254,6 +257,24 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
+        physical_dev->EXT_external_memory_dma_buf)
+       physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
+ 
++#ifdef _WIN32
++   if (physical_dev->host_external_memory_host) {
++      VkPhysicalDeviceExternalMemoryHostPropertiesEXT host = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT,
++      };
++      VkPhysicalDeviceProperties2 host_props = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &host,
++      };
++      vk->GetPhysicalDeviceProperties2(handle, &host_props);
++      physical_dev->min_host_pointer_alignment = host.minImportedHostPointerAlignment;
++      SYSTEM_INFO system_info;
++      GetSystemInfo(&system_info);
++      /* MapViewOfFile provides allocation-granularity alignment. */
++      if (!host.minImportedHostPointerAlignment ||
++          system_info.dwAllocationGranularity % host.minImportedHostPointerAlignment)
++         physical_dev->host_external_memory_host = false;
++   }
++#endif
+    physical_dev->udmabuf_dev_fd = -1;
+    if (VKR_DEBUG(UDMABUF)) {
+       if (physical_dev->EXT_external_memory_dma_buf)
+@@ -339,6 +360,8 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+       else if (!strcmp(props->extensionName, "VK_KHR_external_semaphore_fd"))
+          physical_dev->KHR_external_semaphore_fd = true;
+ #ifdef _WIN32
++      else if (!strcmp(props->extensionName, "VK_EXT_external_memory_host"))
++         physical_dev->host_external_memory_host = true;
+       else if (!strcmp(props->extensionName, "VK_KHR_external_memory_win32"))
+          physical_dev->host_external_memory_win32 = true;
+       else if (!strcmp(props->extensionName, "VK_KHR_external_fence_win32"))
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index 5cefd3f..09a0b0a 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -27,6 +27,8 @@ struct vkr_physical_device {
+    bool KHR_external_fence_fd;
+    bool KHR_external_semaphore_fd;
+ 
++   bool host_external_memory_host;
++   uint64_t min_host_pointer_alignment;
+    bool host_external_memory_win32;
+    bool host_external_fence_win32;
+    bool host_external_semaphore_win32;
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 562efdc..54f3f12 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -400,6 +400,13 @@ struct global_renderer_state {
+    bool use_core_profile : 1;
+    bool use_external_blob : 1;
+    bool use_integer : 1;
++   /* Upload mutable buffers without mapping them (see below). */
++   bool intel_windows_buffer_uploads : 1;
++   bool pitch_copy_imports : 1;
++   /* Swap R and B when sampling BGRA images imported as memory objects. */
++   bool memobj_bgra_swap : 1;
++   /* Compile shaders with SSBOs as GLSL 4.30 when the host supports it. */
++   bool ssbo_glsl430 : 1;
+    /* these appeared broken on at least one driver */
+    bool use_explicit_locations : 1;
+    /* threaded sync */
+@@ -2761,26 +2768,36 @@ int vrend_create_sampler_view(struct vrend_context *ctx,
+    for (enum pipe_swizzle i = 0; i < 4; ++i)
+       view->gl_swizzle[i] = to_gl_swizzle(swizzle[i]);
+ 
++   const bool memobj = has_bit(res->storage_bits, VREND_STORAGE_GL_MEMOBJ);
+    if (res->is_imported && vrend_format_is_bgra(view->texture->base.format) &&
+-       !has_bit(res->storage_bits, VREND_STORAGE_GL_MEMOBJ)) {
++       (!memobj || (vrend_state.memobj_bgra_swap &&
++                    vrend_format_is_bgra(view->format)))) {
+       /*
+-       * Swap R/B channel for EGL-imported vulkan textures.
++       * Swap R/B channel for imported vulkan textures.
+        *
+        * On Linux, virgl_egl_image_from_dmabuf binds a BGRA dma-buf to a GL
+        * texture where EGL has renamed the channels into GL's RGBA layout,
+        * so a shader sampling `.r` returns the stored B byte. Swapping the
+        * view swizzle R↔B compensates.
+        *
+-       * This does NOT apply to Windows GL_EXT_memory_object_win32 imports
+-       * (VREND_STORAGE_GL_MEMOBJ set): there the host Vulkan ICD lays out
+-       * memory in DXGI_FORMAT_R8G8B8A8 byte order regardless of the
+-       * declared VkFormat, so a GL_RGBA8 sampler already returns
+-       * R-from-byte-0 correctly and this swap would produce an inverted
+-       * R/B output (observed: vkcube xcb / SuperTuxKart / Haruna+Zink).
++       * Windows GL_EXT_memory_object_win32 imports (VREND_STORAGE_GL_MEMOBJ)
++       * have the same problem: a BGRA image is stored as GL_RGBA8 and never
++       * goes through an upload that would convert it, so `.r` returns the
++       * stored B byte. A view in a non-BGRA format reads the bytes as they
++       * are, so only BGRA views are swapped there. With Mesa 26.2 Venus,
++       * vkcube and Zed on an AMD host and Zed, Tern and rex-linux on an
++       * Intel host showed red and blue swapped without this
++       * (omacom/try-omarchy-windows#400). TRYOMARCHY_BGRA_SWAP=off restores
++       * the old unswapped sampling (vrend_state.memobj_bgra_swap).
+        */
+-      GLenum tmp = view->gl_swizzle[0];
+-      view->gl_swizzle[0] = view->gl_swizzle[2];
+-      view->gl_swizzle[2] = tmp;
++      /* Swap the channels each entry selects, not the entries, so a
++       * swizzle such as RGB1 or one with constants stays as asked. */
++      for (int i = 0; i < 4; ++i) {
++         if (view->gl_swizzle[i] == GL_RED)
++            view->gl_swizzle[i] = GL_BLUE;
++         else if (view->gl_swizzle[i] == GL_BLUE)
++            view->gl_swizzle[i] = GL_RED;
++      }
+ 
+       /* Don't decode vulkan imported texture. */
+       view->srgb_decode = GL_SKIP_DECODE_EXT;
+@@ -4825,7 +4842,133 @@ static void vrend_clear_finish(struct vrend_sub_context *sub_ctx,
+       glDisable(GL_SCISSOR_TEST);
+ }
+ 
+-void vrend_clear(struct vrend_context *ctx, unsigned buffers,
++/* Resources with a pitch copy (see vrend_import_pitch_width). Draws skip the
++ * sampler scan while there are none. */
++static uint32_t vrend_pitch_copy_count;
++
++/* Whether imported images get a pitch copy (vrend_import_pitch_width).
++ * Linear textures made with GL_EXT_memory_object use the GL driver's own row
++ * pitch, not the one the image was laid out with. On Intel's Windows drivers a
++ * Venus image whose width is not a multiple of 64 pixels reads skewed (#394).
++ * TRYOMARCHY_PITCH_COPY=on uses the copy on any driver and =off never. */
++static bool vrend_pitch_copy_imports(bool intel_windows)
++{
++   const char *env = getenv("TRYOMARCHY_PITCH_COPY");
++   if (env && !strcmp(env, "on"))
++      return true;
++   if (env && !strcmp(env, "off"))
++      return false;
++   return intel_windows;
++}
++
++/* Texture width that matches an imported image's row pitch when it is wider
++ * than the image, or 0 to import the image as is. */
++static GLsizei vrend_import_pitch_width(const struct vrend_resource *gr,
++                                        const struct vrend_renderer_resource_set_type_args *args,
++                                        uint64_t map_size)
++{
++   if (!vrend_state.pitch_copy_imports || !has_feature(feat_copy_image) ||
++       !has_feature(feat_texture_storage))
++      return 0;
++   if (gr->base.target != PIPE_TEXTURE_2D || gr->base.nr_samples > 1 ||
++       args->plane_count != 1 || !args->width || !args->height)
++      return 0;
++
++   const uint32_t block = util_format_get_blocksize(gr->base.format);
++   const uint32_t stride = args->plane_strides[0];
++   if (!block || stride % block || stride / block <= args->width ||
++       stride / block > args->width + 4096 ||
++       (uint64_t)stride * args->height > map_size)
++      return 0;
++   return (GLsizei)(stride / block);
++}
++
++/* Bring a pitch copy up to date with the imported memory before GL reads
++ * the resource. The memory can change between any two reads, since the
++ * guest's Vulkan side writes it directly. */
++static void vrend_resource_refresh_pitch_copy(struct vrend_resource *res)
++{
++   if (!res || !res->pitch_src_id)
++      return;
++   glCopyImageSubData(res->pitch_src_id, res->target, 0, 0, 0, 0,
++                      res->gl_id, res->target, 0, 0, 0, 0,
++                      res->base.width0, res->base.height0, 1);
++}
++
++/* Send GL writes to a pitch copy back to the imported memory, so the guest's
++ * Vulkan side and the next refresh see them. */
++static void vrend_resource_flush_pitch_copy(struct vrend_resource *res)
++{
++   if (!res || !res->pitch_src_id)
++      return;
++   glCopyImageSubData(res->gl_id, res->target, 0, 0, 0, 0,
++                      res->pitch_src_id, res->target, 0, 0, 0, 0,
++                      res->base.width0, res->base.height0, 1);
++}
++
++static void vrend_pitch_copy_sync(struct vrend_resource *res, bool flush)
++{
++   if (flush)
++      vrend_resource_flush_pitch_copy(res);
++   else
++      vrend_resource_refresh_pitch_copy(res);
++}
++
++/* Refresh the bound color and depth buffers before GL renders into them, or
++ * flush them afterwards. */
++static void vrend_framebuffer_pitch_copies(struct vrend_sub_context *sub_ctx, bool flush)
++{
++   if (!vrend_pitch_copy_count || !sub_ctx)
++      return;
++   for (uint32_t i = 0; i < sub_ctx->nr_cbufs; i++) {
++      if (sub_ctx->surf[i])
++         vrend_pitch_copy_sync(sub_ctx->surf[i]->texture, flush);
++   }
++   if (sub_ctx->zsurf)
++      vrend_pitch_copy_sync(sub_ctx->zsurf->texture, flush);
++}
++
++/* Refresh a stage's sampled textures and shader images before it runs, or
++ * flush the images it can write afterwards. */
++static void vrend_stage_pitch_copies(struct vrend_sub_context *sub_ctx, int shader_type, bool flush)
++{
++   if (!flush) {
++      uint32_t mask = sub_ctx->prog->samplers_used_mask[shader_type];
++      while (mask) {
++         int i = u_bit_scan(&mask);
++         struct vrend_sampler_view *view = sub_ctx->views[shader_type].views[i];
++         if (view)
++            vrend_resource_refresh_pitch_copy(view->texture);
++      }
++   }
++   bool barrier = false;
++   uint32_t mask = sub_ctx->images_used_mask[shader_type];
++   while (mask) {
++      int i = u_bit_scan(&mask);
++      struct vrend_image_view *iview = &sub_ctx->image_views[shader_type][i];
++      if (flush && iview->access == GL_READ_ONLY)
++         continue;
++      /* Shader image stores are not ordered with later copies until a
++       * barrier makes them visible. */
++      if (flush && !barrier && iview->texture && iview->texture->pitch_src_id &&
++          has_feature(feat_barrier)) {
++         glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
++         barrier = true;
++      }
++      vrend_pitch_copy_sync(iview->texture, flush);
++   }
++}
++
++static void vrend_draw_pitch_copies(struct vrend_sub_context *sub_ctx, bool flush)
++{
++   if (!vrend_pitch_copy_count)
++      return;
++   for (int shader_type = PIPE_SHADER_VERTEX; shader_type <= sub_ctx->last_shader_idx; shader_type++)
++      vrend_stage_pitch_copies(sub_ctx, shader_type, flush);
++   vrend_framebuffer_pitch_copies(sub_ctx, flush);
++}
++
++static void vrend_clear_unsynced(struct vrend_context *ctx, unsigned buffers,
+                  const union pipe_color_union *color, double depth,
+                  unsigned stencil) {
+    GLbitfield bits = 0;
+@@ -4890,7 +5033,16 @@ void vrend_clear(struct vrend_context *ctx, unsigned buffers,
+    vrend_clear_finish(sub_ctx, buffers);
+ }
+ 
+-int vrend_clear_texture(struct vrend_context* ctx,
++void vrend_clear(struct vrend_context *ctx, unsigned buffers,
++                 const union pipe_color_union *color, double depth,
++                 unsigned stencil)
++{
++   vrend_framebuffer_pitch_copies(ctx->sub, false);
++   vrend_clear_unsynced(ctx, buffers, color, depth, stencil);
++   vrend_framebuffer_pitch_copies(ctx->sub, true);
++}
++
++static int vrend_clear_texture_unsynced(struct vrend_context* ctx,
+                          struct vrend_resource *res, uint32_t level,
+                          const struct pipe_box *box,
+                          const void * data)
+@@ -4926,6 +5078,18 @@ int vrend_clear_texture(struct vrend_context* ctx,
+    return 0;
+ }
+ 
++int vrend_clear_texture(struct vrend_context* ctx,
++                        struct vrend_resource *res, uint32_t level,
++                        const struct pipe_box *box,
++                        const void * data)
++{
++   vrend_resource_refresh_pitch_copy(res);
++   int ret = vrend_clear_texture_unsynced(ctx, res, level, box, data);
++   if (!ret)
++      vrend_resource_flush_pitch_copy(res);
++   return ret;
++}
++
+ void vrend_clear_surface(struct vrend_context *ctx, uint32_t surf_handle,
+                          unsigned buffers, const union pipe_color_union *color,
+                          unsigned dstx, unsigned dsty, unsigned width,
+@@ -6019,6 +6183,7 @@ int vrend_draw_vbo(struct vrend_context *ctx,
+       }
+    }
+ 
++   vrend_draw_pitch_copies(sub_ctx, false);
+    vrend_draw_bind_objects(sub_ctx, program_select_result == PROGRAMM_NEW);
+    vrend_fill_sysval_uniform_block(sub_ctx);
+ 
+@@ -6206,6 +6371,7 @@ int vrend_draw_vbo(struct vrend_context *ctx,
+ 
+    if (use_advanced_blending)
+       glDisable(GL_BLEND);
++   vrend_draw_pitch_copies(sub_ctx, true);
+    return 0;
+ }
+ 
+@@ -6275,6 +6441,8 @@ void vrend_launch_grid(struct vrend_context *ctx,
+    vrend_set_active_pipeline_stage(sub_ctx->prog, PIPE_SHADER_COMPUTE);
+    vrend_draw_bind_ubo_shader(sub_ctx, PIPE_SHADER_COMPUTE, 0);
+    vrend_draw_bind_const_shader(sub_ctx, PIPE_SHADER_COMPUTE, new_program);
++   if (vrend_pitch_copy_count)
++      vrend_stage_pitch_copies(sub_ctx, PIPE_SHADER_COMPUTE, false);
+    vrend_draw_bind_samplers_shader(sub_ctx, PIPE_SHADER_COMPUTE, 0);
+    vrend_draw_bind_images_shader(sub_ctx, PIPE_SHADER_COMPUTE);
+    vrend_draw_bind_ssbo_shader(sub_ctx, PIPE_SHADER_COMPUTE);
+@@ -6298,6 +6466,8 @@ void vrend_launch_grid(struct vrend_context *ctx,
+    } else {
+       glDispatchCompute(grid[0], grid[1], grid[2]);
+    }
++   if (vrend_pitch_copy_count)
++      vrend_stage_pitch_copies(sub_ctx, PIPE_SHADER_COMPUTE, true);
+ }
+ 
+ static GLenum translate_blend_func(uint32_t pipe_blend)
+@@ -7619,6 +7789,16 @@ static bool vrend_use_gbm_layout_feature(UNUSED uint32_t flags)
+ #endif
+ }
+ 
++#ifdef _WIN32
++/* Some Intel Windows drivers stall on CPU buffer mappings, even
++ * unsynchronized ones. Read the vendor once, not on every upload. */
++static bool vrend_intel_windows_buffer_uploads(void)
++{
++   const char *vendor = (const char *)glGetString(GL_VENDOR);
++   return vendor && strstr(vendor, "Intel");
++}
++#endif
++
+ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+ {
+    bool gles;
+@@ -7687,6 +7867,25 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+    }
+ 
+    vrend_state.use_integer = use_integer();
++#ifdef _WIN32
++   vrend_state.intel_windows_buffer_uploads = vrend_intel_windows_buffer_uploads();
++#endif
++   vrend_state.pitch_copy_imports =
++      vrend_pitch_copy_imports(vrend_state.intel_windows_buffer_uploads);
++   virgl_info("imported image pitch copy %s\n",
++              vrend_state.pitch_copy_imports ? "on" : "off");
++   /* See vrend_create_sampler_view. TRYOMARCHY_BGRA_SWAP=off samples
++    * imported BGRA memory objects without swapping R and B, as before. */
++   const char *bgra_swap = getenv("TRYOMARCHY_BGRA_SWAP");
++   vrend_state.memobj_bgra_swap = !(bgra_swap && !strcmp(bgra_swap, "off"));
++   virgl_info("imported BGRA memory object swizzle %s\n",
++              vrend_state.memobj_bgra_swap ? "on" : "off");
++   /* See vrend_convert_shader. TRYOMARCHY_SSBO_GLSL430=off keeps shaders
++    * with SSBOs at the GLSL version the rest of the shader needs, as before. */
++   const char *ssbo_glsl430 = getenv("TRYOMARCHY_SSBO_GLSL430");
++   vrend_state.ssbo_glsl430 = !(ssbo_glsl430 && !strcmp(ssbo_glsl430, "off"));
++   virgl_info("GLSL 4.30 for shaders with storage buffers %s\n",
++              vrend_state.ssbo_glsl430 ? "on" : "off");
+ 
+    init_features(gles ? 0 : gl_ver,
+                  gles ? gl_ver : 0);
+@@ -8052,6 +8251,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
+    grctx->shader_cfg.max_shader_patch_varyings = vrend_state.max_shader_patch_varyings;
+    grctx->shader_cfg.use_gles = vrend_state.use_gles;
+    grctx->shader_cfg.use_core_profile = vrend_state.use_core_profile;
++   grctx->shader_cfg.ssbo_glsl430 = vrend_state.ssbo_glsl430;
+    grctx->shader_cfg.use_explicit_locations = vrend_state.use_explicit_locations;
+    grctx->shader_cfg.max_draw_buffers = vrend_state.max_draw_buffers;
+    grctx->shader_cfg.has_arrays_of_arrays = has_feature(feat_arrays_of_arrays);
+@@ -8953,6 +9153,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+       glDeleteRenderbuffers(1, &res->rbo_id);
+    }
+ 
++   if (res->pitch_src_id) {
++      glDeleteTextures(1, &res->pitch_src_id);
++      vrend_pitch_copy_count--;
++   }
++
+    if (has_bit(res->storage_bits, VREND_STORAGE_GL_MEMOBJ)) {
+       glDeleteMemoryObjectsEXT(1, &res->memobj);
+    }
+@@ -8989,6 +9194,34 @@ static void iov_buffer_upload(void *cookie, uint32_t doff, void *src, int len)
+    glBufferSubData(d->target, d->box->x + doff, len, src);
+ }
+ 
++/* One glBufferSubData per guest page is slow, so send the range in one call.
++ * Returns false if the staging copy could not be allocated. */
++static bool iov_buffer_upload_once(GLenum target, const struct iovec *iov,
++                                   int num_iovs, size_t offset,
++                                   const struct pipe_box *box)
++{
++   size_t size = box->width;
++   void *staging;
++
++   while (num_iovs > 0 && iov->iov_len <= offset) {
++      offset -= iov->iov_len;
++      iov++;
++      num_iovs--;
++   }
++   if (num_iovs > 0 && iov->iov_len - offset >= size) {
++      glBufferSubData(target, box->x, size, (char *)iov->iov_base + offset);
++      return true;
++   }
++
++   staging = malloc(size);
++   if (!staging)
++      return false;
++   size = vrend_read_from_iovec(iov, num_iovs, offset, staging, size);
++   glBufferSubData(target, box->x, size, staging);
++   free(staging);
++   return true;
++}
++
+ static void vrend_scale_depth(void *ptr, int size, float scale_val)
+ {
+    GLuint *ival = ptr;
+@@ -9310,7 +9543,7 @@ static void vrend_collapse_data_r16g16b16x16(uint64_t size, void *data) {
+    }
+ }
+ 
+-static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
++static int vrend_renderer_transfer_write_iov_unsynced(struct vrend_context *ctx,
+                                              struct vrend_resource *res,
+                                              const struct iovec *iov, int num_iovs,
+                                              const struct vrend_transfer_info *info)
+@@ -9333,6 +9566,12 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+ 
+    if (has_bit(res->storage_bits, VREND_STORAGE_GL_BUFFER)) {
+       GLuint map_flags = GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_WRITE_BIT;
++      bool use_sub_data = false;
++#ifdef _WIN32
++      /* Immutable storage must keep the mapping path. */
++      use_sub_data = vrend_state.intel_windows_buffer_uploads &&
++                     !has_bit(res->storage_bits, VREND_STORAGE_GL_IMMUTABLE);
++#endif
+       struct virgl_sub_upload_data d;
+       d.box = info->box;
+       d.target = res->target;
+@@ -9341,10 +9580,14 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+          map_flags |= GL_MAP_UNSYNCHRONIZED_BIT;
+ 
+       glBindBufferARB(res->target, res->gl_id);
+-      data = glMapBufferRange(res->target, info->box->x, info->box->width, map_flags);
++      data = use_sub_data ? NULL :
++         glMapBufferRange(res->target, info->box->x, info->box->width, map_flags);
+       if (data == NULL) {
+-         virgl_error("Map failed for element buffer\n");
+-         vrend_read_from_iovec_cb(iov, num_iovs, info->offset, info->box->width, &iov_buffer_upload, &d);
++         if (!use_sub_data)
++            virgl_error("Map failed for element buffer\n");
++         if (!use_sub_data ||
++             !iov_buffer_upload_once(res->target, iov, num_iovs, info->offset, info->box))
++            vrend_read_from_iovec_cb(iov, num_iovs, info->offset, info->box->width, &iov_buffer_upload, &d);
+       } else {
+          vrend_read_from_iovec(iov, num_iovs, info->offset, data, info->box->width);
+          glUnmapBuffer(res->target);
+@@ -9613,6 +9856,18 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+    return 0;
+ }
+ 
++static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
++                                             struct vrend_resource *res,
++                                             const struct iovec *iov, int num_iovs,
++                                             const struct vrend_transfer_info *info)
++{
++   vrend_resource_refresh_pitch_copy(res);
++   int ret = vrend_renderer_transfer_write_iov_unsynced(ctx, res, iov, num_iovs, info);
++   if (!ret)
++      vrend_resource_flush_pitch_copy(res);
++   return ret;
++}
++
+ static uint32_t vrend_get_texture_depth(struct vrend_resource *res, uint32_t level)
+ {
+    uint32_t depth = 1;
+@@ -9968,6 +10223,7 @@ static int vrend_renderer_transfer_send_iov(struct vrend_context *ctx,
+                                             const struct iovec *iov, int num_iovs,
+                                             const struct vrend_transfer_info *info)
+ {
++   vrend_resource_refresh_pitch_copy(res);
+    if ((is_only_bit(res->storage_bits, VREND_STORAGE_GUEST_MEMORY) ||
+        has_bit(res->storage_bits, VREND_STORAGE_HOST_SYSTEM_MEMORY)) && res->iov) {
+       return vrend_copy_iovec(res->iov, res->num_iovs, info->box->x,
+@@ -10691,7 +10947,7 @@ static bool resource_dest_contains_box(struct vrend_resource *src_res,
+    return resource_contains_box(dst_res, &dst_box, dst_level);
+ }
+ 
+-void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
++static void vrend_renderer_resource_copy_region_unsynced(struct vrend_context *ctx,
+                                          uint32_t dst_handle, uint32_t dst_level,
+                                          uint32_t dstx, uint32_t dsty, uint32_t dstz,
+                                          uint32_t src_handle, uint32_t src_level,
+@@ -10825,6 +11081,22 @@ void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
+       glEnable(GL_SCISSOR_TEST);
+ }
+ 
++void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
++                                         uint32_t dst_handle, uint32_t dst_level,
++                                         uint32_t dstx, uint32_t dsty, uint32_t dstz,
++                                         uint32_t src_handle, uint32_t src_level,
++                                         const struct pipe_box *src_box)
++{
++   struct vrend_resource *src_res = vrend_renderer_ctx_res_lookup(ctx, src_handle);
++   struct vrend_resource *dst_res = vrend_renderer_ctx_res_lookup(ctx, dst_handle);
++   vrend_resource_refresh_pitch_copy(src_res);
++   if (dst_res != src_res)
++      vrend_resource_refresh_pitch_copy(dst_res);
++   vrend_renderer_resource_copy_region_unsynced(ctx, dst_handle, dst_level, dstx, dsty, dstz,
++                                                src_handle, src_level, src_box);
++   vrend_resource_flush_pitch_copy(dst_res);
++}
++
+ 
+ static inline bool texture_view_compatible(enum virgl_formats src, enum virgl_formats dst)
+ {
+@@ -11229,7 +11501,7 @@ static void vrend_renderer_blit_int(struct vrend_context *ctx,
+       glDeleteTextures(1, &blit_info.dst_view);
+ }
+ 
+-void vrend_renderer_blit(struct vrend_context *ctx,
++static void vrend_renderer_blit_unsynced(struct vrend_context *ctx,
+                          uint32_t dst_handle, uint32_t src_handle,
+                          const struct pipe_blit_info *info)
+ {
+@@ -11361,6 +11633,19 @@ void vrend_renderer_blit(struct vrend_context *ctx,
+       vrend_pause_render_condition(ctx, false);
+ }
+ 
++void vrend_renderer_blit(struct vrend_context *ctx,
++                         uint32_t dst_handle, uint32_t src_handle,
++                         const struct pipe_blit_info *info)
++{
++   struct vrend_resource *src_res = vrend_renderer_ctx_res_lookup(ctx, src_handle);
++   struct vrend_resource *dst_res = vrend_renderer_ctx_res_lookup(ctx, dst_handle);
++   vrend_resource_refresh_pitch_copy(src_res);
++   if (dst_res != src_res)
++      vrend_resource_refresh_pitch_copy(dst_res);
++   vrend_renderer_blit_unsynced(ctx, dst_handle, src_handle, info);
++   vrend_resource_flush_pitch_copy(dst_res);
++}
++
+ void vrend_renderer_set_fence_retire(struct vrend_context *ctx,
+                                      vrend_context_fence_retire retire,
+                                      void *retire_data)
+@@ -13595,12 +13880,29 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+          gr->storage_bits |= VREND_STORAGE_GL_TEXTURE | VREND_STORAGE_GL_MEMOBJ;
+ 
+          /* Create a GL texture which uses that memory as storage */
+-         glGenTextures(1, &gr->gl_id);
+-         glBindTexture(gr->target, gr->gl_id);
+          GLsizei width = (GLsizei)args->width;
+          GLsizei height = (GLsizei)args->height;
+-         glTexParameteri(gr->target, GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
+-         glTexStorageMem2DEXT(gr->target, 1, internalformat, width, height, mem_object, 0);
++         GLsizei pitch_width = vrend_import_pitch_width(gr, args, res->map_size);
++         if (pitch_width > width) {
++            /* GL_EXT_memory_object has no row pitch, so a linear texture
++             * uses the GL driver's own pitch, which can differ from the one
++             * Vulkan laid the image out with. View the memory as a texture
++             * exactly one pitch wide, then copy its visible part into gl_id
++             * before each read (vrend_resource_refresh_pitch_copy). */
++            glGenTextures(1, &gr->pitch_src_id);
++            glBindTexture(gr->target, gr->pitch_src_id);
++            glTexParameteri(gr->target, GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
++            glTexStorageMem2DEXT(gr->target, 1, internalformat, pitch_width, height, mem_object, 0);
++            glGenTextures(1, &gr->gl_id);
++            glBindTexture(gr->target, gr->gl_id);
++            glTexStorage2D(gr->target, 1, internalformat, width, height);
++            vrend_pitch_copy_count++;
++         } else {
++            glGenTextures(1, &gr->gl_id);
++            glBindTexture(gr->target, gr->gl_id);
++            glTexParameteri(gr->target, GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
++            glTexStorageMem2DEXT(gr->target, 1, internalformat, width, height, mem_object, 0);
++         }
+          glBindTexture(gr->target, 0);
+          gr->is_imported = true;
+       }
+diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
+index adb1213..7955aef 100644
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -111,6 +111,10 @@ struct vrend_resource {
+    uint64_t size;
+    GLbitfield buffer_storage_flags;
+    GLuint memobj;
++   /* Imported memory whose row pitch GL cannot express: a texture as wide as
++    * the pitch views the memory, and gl_id holds a copy of its visible part,
++    * refreshed before each read. */
++   GLuint pitch_src_id;
+ 
+    uint32_t blob_id;
+    struct list_head head;
+diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
+index 6a26fdf..904f7e3 100644
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -5546,13 +5546,16 @@ iter_instruction(struct tgsi_iterate_context *iter,
+          prepare_so_movs(ctx);
+ 
+       /* GLES doesn't allow invariant specifiers on inputs, but on GL with
+-       * GLSL < 4.30 it is required to match the output of the previous stage */
++       * GLSL < 4.30 it is required to match the output of the previous stage.
++       * GLSL 4.30 rejects it on inputs and no longer needs it to match, which
++       * matters for storage-buffer shaders compiled as GLSL 4.30. */
+       if (!ctx->cfg->use_gles) {
+          for (uint32_t i = 0; i < ctx->num_inputs; ++i) {
+             uint32_t bit_pos = varying_bit_from_semantic_and_index(ctx->inputs[i].name, ctx->inputs[i].sid);
+             uint32_t slot = bit_pos / 32;
+             uint32_t bit = 1u << (bit_pos & 0x1f);
+-            if (ctx->key->force_invariant_inputs[slot] & bit)
++            if ((ctx->key->force_invariant_inputs[slot] & bit) &&
++                ctx->glsl_ver_required < 430)
+                ctx->inputs[i].invariant = 1;
+             else
+                ctx->inputs[i].invariant = 0;
+@@ -8172,6 +8175,16 @@ bool vrend_convert_shader(const struct vrend_context *rctx,
+    if (ctx.info.indirect_files & (1 << TGSI_FILE_SAMPLER))
+       ctx.shader_req_bits |= SHADER_REQ_GPU_SHADER5;
+ 
++   /* SSBO declarations always use the std430 layout. AMD's Windows GL driver
++    * rejects std430 in a GLSL 1.30-1.50 shader even with
++    * GL_ARB_shader_storage_buffer_object enabled ("not supported with this
++    * profile"), and the failed compile puts the whole context in error, so
++    * every later draw is dropped. Ask for GLSL 4.30 up front, before any
++    * declaration picks a pre-1.40 built-in name. */
++   if (cfg->ssbo_glsl430 && !cfg->use_gles && cfg->use_core_profile &&
++       cfg->glsl_version >= 430 && ctx.info.file_count[TGSI_FILE_BUFFER])
++      ctx.glsl_ver_required = require_glsl_ver(&ctx, 430);
++
+    if (!allocate_strbuffers(&ctx.glsl_strbufs))
+       goto fail;
+ 
+diff --git a/src/vrend/vrend_shader.h b/src/vrend/vrend_shader.h
+index 7f5897b..e35c85b 100644
+--- a/src/vrend/vrend_shader.h
++++ b/src/vrend/vrend_shader.h
+@@ -259,6 +259,7 @@ struct vrend_shader_cfg {
+    uint32_t has_texture_shadow_lod : 1;
+    uint32_t has_vs_layer : 1;
+    uint32_t has_vs_viewport_index : 1;
++   uint32_t ssbo_glsl430 : 1;
+ };
+ 
+ struct vrend_context;

@@ -47,11 +47,16 @@ pub struct Connection {
     /// The password may go to the server itself.
     pub without_nla: bool,
     pub new_graphics: bool,
+    /// Its files come from Windows file sharing, not over SSH.
+    pub shares: bool,
+    /// For files over SSH: the port, and the key once accepted.
+    pub files_port: u16,
+    pub files_key: String,
 }
 
 impl Default for Connection {
     fn default() -> Self {
-        Self { kind: Kind::Ssh, id: String::new(), name: String::new(), host: String::new(), port: 22, user: String::new(), credential: String::new(), host_key: String::new(), clipboard: true, passkeys: false, without_nla: false, new_graphics: false }
+        Self { kind: Kind::Ssh, id: String::new(), name: String::new(), host: String::new(), port: 22, user: String::new(), credential: String::new(), host_key: String::new(), clipboard: true, passkeys: false, without_nla: false, new_graphics: false, shares: false, files_port: 22, files_key: String::new() }
     }
 }
 
@@ -125,7 +130,7 @@ impl Typing {
         let mut line = Zeroizing::new(Vec::<u8>::new());
         loop {
             let data = match self.next().await {
-                None => bail!("closed"),
+                None => bail!(Closed),
                 Some(ToShell::Size(..)) => continue,
                 Some(ToShell::Data(d)) => Zeroizing::new(d),
             };
@@ -161,11 +166,13 @@ fn shown(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || *c == '\n').collect::<String>().replace('\n', "\r\n")
 }
 
-struct Client {
+pub struct Client {
     typing: Arc<tokio::sync::Mutex<Typing>>,
     host: String,
     known: String,
     refused: Arc<Mutex<Option<String>>>,
+    /// The key of a server that is not known yet.
+    new_key: Arc<Mutex<String>>,
 }
 
 impl client::Handler for Client {
@@ -192,6 +199,7 @@ impl client::Handler for Client {
                 self.host, fingerprint(&self.known)
             ));
         }
+        *self.new_key.lock().unwrap() = text.clone();
         let mut typing = self.typing.lock().await;
         let question = format!("{} is new. Its key is\n  {} {print}\nCompare it with what the server's owner gave you.\nType yes to trust it: ", self.host, key.algorithm());
         match typing.ask(&question, true).await {
@@ -225,29 +233,12 @@ async fn run(c: Connection, login: Login, size: (u16, u16), from_window: Receive
     let size = Arc::new(Mutex::new(size));
     let typing = Arc::new(tokio::sync::Mutex::new(Typing { from_window: from_window.clone(), out: out.clone(), size: size.clone() }));
     out.data(format!("Connecting to {}...\r\n", shown(&format!("{}:{}", c.host, c.port))).as_bytes());
-    let config = Arc::new(client::Config { keepalive_interval: Some(Duration::from_secs(30)), keepalive_max: 4, nodelay: true, ..Default::default() });
-    let stream = tokio::time::timeout(Duration::from_secs(20), tokio::net::TcpStream::connect((c.host.as_str(), c.port)));
-    let stream = stream.await.ok().context("the server does not answer")?.with_context(|| format!("{} cannot be reached", c.host))?;
-    let _ = stream.set_nodelay(true);
-    let refused = Arc::new(Mutex::new(None));
-    let handler = Client { typing: typing.clone(), host: c.host.clone(), known: c.host_key.clone(), refused: refused.clone() };
-    let mut session = match client::connect_stream(config, stream, handler).await {
-        Ok(s) => s,
-        Err(e) => match refused.lock().unwrap().take() {
-            Some(why) => bail!("{why}"),
-            None => bail!("no secure connection: {e}"),
-        },
-    };
-
-    let mut typing = typing.lock().await;
-    let user = match (login.user.trim(), c.user.trim()) {
-        ("", "") => typing.ask("User name: ", true).await?.trim().to_owned(),
-        (_, user) if !user.is_empty() => user.to_owned(),
-        (user, _) => user.to_owned(),
-    };
-    log_in(&mut session, &user, &login, &mut typing).await?;
+    let session = open(&c, &login, &typing, &Default::default()).await?;
+    let typing = typing.lock().await;
 
     let mut channel = session.channel_open_session().await?;
+    let session = Arc::new(session);
+    out.send(FromShell::Files(crate::sftp::Remote::new(session.clone(), None)));
     let (columns, lines) = *size.lock().unwrap();
     channel.request_pty(false, "xterm-256color", columns.into(), lines.into(), 0, 0, &[]).await?;
     channel.request_shell(true).await?;
@@ -279,6 +270,92 @@ async fn run(c: Connection, login: Login, size: (u16, u16), from_window: Receive
     let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     Ok(())
 }
+
+/// Connects and logs in.
+async fn open(c: &Connection, login: &Login, typing: &Arc<tokio::sync::Mutex<Typing>>, new_key: &Arc<Mutex<String>>) -> Result<client::Handle<Client>> {
+    let config = Arc::new(client::Config { keepalive_interval: Some(Duration::from_secs(30)), keepalive_max: 4, nodelay: true, ..Default::default() });
+    let stream = tokio::time::timeout(Duration::from_secs(20), tokio::net::TcpStream::connect((c.host.as_str(), c.port)));
+    let stream = stream.await.ok().context("the server does not answer")?.with_context(|| format!("{} cannot be reached", c.host))?;
+    let _ = stream.set_nodelay(true);
+    let refused = Arc::new(Mutex::new(None));
+    let handler = Client { typing: typing.clone(), host: c.host.clone(), known: c.host_key.clone(), refused: refused.clone(), new_key: new_key.clone() };
+    let mut session = match client::connect_stream(config, stream, handler).await {
+        Ok(s) => s,
+        Err(e) => match refused.lock().unwrap().take() {
+            Some(why) => bail!("{why}"),
+            None => bail!("no secure connection: {e}"),
+        },
+    };
+
+    let mut typing = typing.lock().await;
+    let user = match (login.user.trim(), c.user.trim()) {
+        ("", "") => typing.ask("User name: ", true).await?.trim().to_owned(),
+        (_, user) if !user.is_empty() => user.to_owned(),
+        (user, _) => user.to_owned(),
+    };
+    log_in(&mut session, &user, login, &mut typing).await?;
+    Ok(session)
+}
+/// How it went to log in without a terminal.
+pub enum Quiet {
+    In(crate::sftp::Remote),
+    /// The server is new, and this is its key.
+    New(String),
+    /// It needs a user name or password that works. False: none was tried.
+    Login(bool),
+}
+
+/// Logs in for the files only, without asking anything. Waits for the server.
+pub fn quietly(c: &Connection, login: &Login) -> Result<Quiet> {
+    if login.password.is_empty() && login.private_key.is_empty() {
+        return Ok(Quiet::Login(false));
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+    // Nobody is there, so every question ends it.
+    let typing = Typing { from_window: Arc::new(Mutex::new(std::sync::mpsc::channel().1)), out: Out::nobody(), size: Default::default() };
+    let new_key = Arc::new(Mutex::new(String::new()));
+    let result = runtime.block_on(async {
+        let session = open(c, login, &Arc::new(tokio::sync::Mutex::new(typing)), &new_key).await?;
+        anyhow::Ok(Arc::new(session))
+    });
+    let result = match result {
+        Ok(session) => {
+            let handle = runtime.handle().clone();
+            let _inside = handle.enter();
+            return Ok(Quiet::In(crate::sftp::Remote::new(session, Some(runtime))));
+        }
+        Err(e) => e,
+    };
+    runtime.shutdown_background();
+    let key = std::mem::take(&mut *new_key.lock().unwrap());
+    if !key.is_empty() {
+        return Ok(Quiet::New(key));
+    }
+    if result.is::<Closed>() || result.is::<NobodyIn>() { Ok(Quiet::Login(true)) } else { Err(result) }
+}
+
+/// Nobody answers the question.
+#[derive(Debug)]
+struct Closed;
+
+impl std::fmt::Display for Closed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("closed")
+    }
+}
+
+impl std::error::Error for Closed {}
+
+#[derive(Debug)]
+struct NobodyIn;
+
+impl std::fmt::Display for NobodyIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the server let nobody in with this login")
+    }
+}
+
+impl std::error::Error for NobodyIn {}
 
 async fn log_in(session: &mut client::Handle<Client>, user: &str, login: &Login, typing: &mut Typing) -> Result<()> {
     let mut left = match session.authenticate_none(user).await? {
@@ -363,7 +440,7 @@ async fn log_in(session: &mut client::Handle<Client>, user: &str, login: &Login,
             break;
         }
     }
-    bail!("the server let nobody in with this login")
+    bail!(NobodyIn)
 }
 
 #[cfg(test)]
@@ -388,7 +465,7 @@ mod tests {
             match m {
                 FromShell::Data(d) => text += &String::from_utf8_lossy(&d),
                 FromShell::HostKey(k) => key = k,
-                FromShell::Ended(_) => {}
+                FromShell::Ended(_) | FromShell::Files(_) => {}
             }
             while let Some((question, reply)) = next
                 && let Some(found) = text[at..].find(question)

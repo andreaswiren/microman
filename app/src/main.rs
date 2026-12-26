@@ -51,6 +51,11 @@ mod recovery;
 mod performance;
 mod release;
 mod runner;
+mod sftp;
+#[cfg(any(test, feature = "driver"))]
+mod sftp_server;
+mod share;
+mod far;
 mod ssh;
 #[cfg(any(test, feature = "driver"))]
 mod ssh_server;
@@ -70,6 +75,7 @@ mod sizes;
 mod theme;
 mod tiles;
 mod tpm;
+mod transfer;
 mod tray;
 mod uefi;
 mod update;
@@ -178,6 +184,7 @@ struct Microman {
     credentials: credentials::Credentials,
     ssh_form: Option<sshview::Form>,
     remotes: Vec<rdpview::Remote>,
+    links: far::Links,
     /// The connection that asks for a user name and a password.
     rdp_login: Option<rdpview::Login>,
     /// Why connections ended, by their ids.
@@ -313,6 +320,7 @@ impl Microman {
             credentials: Default::default(),
             ssh_form: None,
             remotes: vec![],
+            links: Default::default(),
             rdp_login: None,
             rdp_said: Default::default(),
             connect_next: None,

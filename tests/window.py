@@ -5,6 +5,7 @@
 Drives Microman without the user's keyboard, mouse or clipboard. Each part has
 its own data folder and at most one VM running at a time.
 """
+import hashlib
 import zipfile, glob, os, re, shutil, subprocess, sys, threading, time
 import runner
 from runner import *
@@ -347,11 +348,14 @@ def files():
     data = tempfile.mkdtemp(prefix="mm-")
     share = ROOT + "/build/Shared files"
     os.makedirs(share, exist_ok=True)
+    pc, chosen = tempfile.mkdtemp(prefix="mm-pc-"), data + "/chosen"
+    os.makedirs(pc + "/Från Windows/Tom"), os.makedirs(pc + "/down"), open(pc + "/Från Windows/stor.bin", "wb").write(os.urandom(5 << 20))
+    choose = lambda path: open(chosen, "w", encoding="utf8").write(path.replace("/", "\\"))
     with Runner(APP, test_system(), data=data, name="Box", vm={"memory": 4096}, share={"on": True, "folder": share.replace("/", "\\")}, first=[]) as vm:
         vm.run("mkdir -p ~/Papers/Old && printf 'one\\ntwo\\n' > ~/Papers/list.txt && head -c 5000 /dev/urandom > ~/Papers/data.bin; seq 60000 > ~/Papers/long.txt; sync"), vm.stop()
-    w = Window(data=data, shots="files")
+    w = Window(data=data, shots="files", MICROMAN_TEST_CHOOSE=chosen)
     try:
-        w.row(0), w.click("Show the VM's files")
+        w.row(0), w.click("Show the files")
         check("a VM that is off has no files to show", not w.has("File Home"))
         w.click("Start", wait=300)
         vm = w.inside("Box").until("running")
@@ -381,6 +385,15 @@ def files():
         check("renamed, and a folder made", vm.run("cd ~/Papers; ls") == "Made here\nNy lång.txt\nOld\nlist.txt", vm.run("cd ~/Papers; ls"))
         menu("Ny lång.txt", "Delete"), w.shot("delete"), w.click("Delete", wait=1500)
         check("deleted files go to the VM's trash", vm.run("ls ~/.local/share/Trash/files; ls ~/Papers | wc -l").split("\n") == ["Ny lång.txt", "3"], vm.run("ls ~/.local/share/Trash/files"))
+        choose(pc + "/Från Windows"), menu("Papers", "Upload a folder here")
+        same = lambda: vm.run("cd ~/Papers/Från* 2>/dev/null && sha256sum stor.bin | cut -c1-64; ls -d Tom")
+        want = hashlib.sha256(open(pc + "/Från Windows/stor.bin", "rb").read()).hexdigest() + "\nTom"
+        check("a folder is uploaded to the VM", until(lambda: same() == want, 20), same()), w.shot("uploaded")
+        choose(pc + "/down"), menu("Papers", "Download")
+        got = pc + "/down/Papers"
+        check("and a folder is downloaded from it", until(lambda: os.path.exists(got + "/list.txt") and not glob.glob(got + "/**/.microman*", recursive=True), 20) and os.path.exists(got + "/Old/data.bin"), os.listdir(pc + "/down"))
+        w.do("wait 700"), w.shot("downloaded")
+        check("with the same content", open(got + "/Från Windows/stor.bin", "rb").read() == open(pc + "/Från Windows/stor.bin", "rb").read())
         vm.run("echo from linux > ~/Shared/hello.txt")
         w.click("Go to Files", wait=800), w.click("File Shared with Box", wait=900), w.shot("browser")
         check("the browser shows the shared folder", w.has("File hello.txt"))
@@ -394,7 +407,7 @@ def files():
         w.row(0), w.do("wait 1200"), w.shot("off")
         check("nothing of it is shown after it was shut down", not w.has("File Papers"))
     finally:
-        w.close(), clear(data), shutil.rmtree(share)
+        w.close(), clear(data), shutil.rmtree(share), shutil.rmtree(pc)
 
 
 def clear(data):
@@ -576,8 +589,12 @@ def first():
 def ssh():
     """The credential store and SSH connections, with a server of our own."""
     port, online = 20000 + os.getpid() % 20000, tempfile.mkdtemp(prefix="mm-online-")
-    w = Window(shots="ssh", MICROMAN_TEST_ONLINE=online)
-    server = subprocess.Popen([APP, "--test-ssh-server", str(port)], stdin=subprocess.PIPE)
+    pc, home = tempfile.mkdtemp(prefix="mm-pc-"), tempfile.mkdtemp(prefix="mm-home-")
+    os.makedirs(home + "/Documents"), open(home + "/Documents/notes.txt", "w").write("from the server"), open(pc + "/up.txt", "w").write("from the PC"), os.makedirs(pc + "/down")
+    choose = lambda path: open(pc + "/chosen", "w", encoding="utf8").write(path.replace("/", "\\"))
+    w = Window(shots="ssh", MICROMAN_TEST_ONLINE=online, MICROMAN_TEST_CHOOSE=pc + "/chosen")
+    server = subprocess.Popen([APP, "--test-ssh-server", str(port)], stdin=subprocess.PIPE, env={**os.environ, "MICROMAN_TEST_SFTP": home})
+    menu = lambda file, *then: (w.do(f'click label:"File {file}" right', "wait 400"), [w.click(t, wait=900) for t in then])
     says = lambda text, most=20: until(lambda: text in w.terminal(), most)
     enter = lambda text: w.do(f'type "{text}"', "key enter", "wait 300")
     field = lambda label, text: w.do(f'click label:"{label}"', "key ctrl-a", f'type "{text}"', "wait 100")
@@ -611,10 +628,22 @@ def ssh():
         saved = lambda: json.load(open(w.data + "/settings.json", encoding="utf8"))["connections"][0]
         check("the server's key is kept", saved()["host_key"].startswith("ssh-"), saved())
         check("no secret is in the settings", "Sommar" not in open(w.data + "/settings.json", encoding="utf8").read())
-        w.click("Close terminal Test server", "Choose a credential", wait=500), w.shot("choose"), w.do("key down", "key down", "key enter", "wait 500"), w.shot("chosen")
+        w.click("Show the files", wait=1200), w.shot("files")
+        check("the server's files show beside the terminal, without another login", w.has("File Documents"))
+        w.click("File Documents", wait=900)
+        choose(pc + "/up.txt"), menu("Documents", "Upload files here"), choose(pc + "/down"), menu("Documents", "Download"), w.shot("moved")
+        check("up and down over SSH", open(home + "/Documents/up.txt").read() == "from the PC" and open(pc + "/down/Documents/notes.txt").read() == "from the server", os.listdir(pc + "/down"))
+        menu("notes.txt", "Edit"), w.do("click 700 200", "key ctrl-a", 'type "changed here"', "wait 300"), w.click("Save", wait=900), w.shot("edited"), w.click("Close file", wait=500)
+        check("a file there is edited", open(home + "/Documents/notes.txt").read() == "changed here")
+        w.click("Close terminal Test server", wait=1500), w.shot("no-terminal")
+        check("without the terminal its files are gone", not w.has("File Documents") and w.has("Show files"))
+        w.click("Choose a credential", wait=500), w.shot("choose"), w.do("key down", "key down", "key enter", "wait 500"), w.shot("chosen")
+        w.click("Show files", wait=1500), w.shot("quiet")
+        check("files need no terminal", w.has("File Documents") and not w.has("Close terminal Test server"))
         w.click("Connect", wait=800)
         check("the stored login needs no questions", says("Welcome anna"), w.terminal())
         w.do("key ctrl-shift-l"), w.click("Go to Credentials", "Lock now", wait=500), w.shot("locked")
+        check("a locked store hides the files", not w.has("File Documents"))
         check("a locked store hides its terminals", w.has("Unlock the credential store") and not w.has("Terminal tab nothing"))
         server.kill(), server.wait()
         server2 = subprocess.Popen([APP, "--test-ssh-server", str(port)], stdin=subprocess.PIPE)
@@ -626,7 +655,7 @@ def ssh():
         finally:
             server2.kill()
     finally:
-        server.kill(), w.close(), clear(w.data), clear(online)
+        server.kill(), w.close(), clear(w.data), clear(online), shutil.rmtree(pc), shutil.rmtree(home)
 
 
 def update():
@@ -685,6 +714,9 @@ def rdp():
     assert heard("port "), lines
     port, fingerprint = next(l for l in lines if l.startswith("port ")).split()[1:]
     w = Window(shots="rdp")
+    home, ssh_port = tempfile.mkdtemp(prefix="mm-home-"), 40000 + os.getpid() % 20000
+    os.makedirs(home + "/Desktop files")
+    files = subprocess.Popen([APP, "--test-ssh-server", str(ssh_port)], stdin=subprocess.PIPE, env={**os.environ, "MICROMAN_TEST_SFTP": home})
     saved = lambda: json.load(open(w.data + "/settings.json", encoding="utf8"))["connections"][0]
     field = lambda label, text: w.do(f'click label:"{label}"', "key ctrl-a", f'type "{text}"', "wait 100")
     def log_in(password):
@@ -703,6 +735,14 @@ def rdp():
         log_in("made-up-Pässword"), w.click("Log in", wait=2500), w.shot("connected")
         check("the right one shows the desktop on the workspace", w.has("Fill the page with Office PC") and w.has("Pop out Office PC"))
         check("no secret is in the settings", "made-up" not in open(w.data + "/settings.json", encoding="utf8").read())
+        w.click("Show the files", wait=600), w.shot("files-offer")
+        check("the files of a remote desktop can be asked for", w.has("Show files") and w.has("Use Windows file sharing instead"))
+        w.click("Show files", wait=500), until(lambda: w.has("Other login or port"), 25), w.shot("files-failed")
+        w.click("Other login or port", wait=500), field("User name for files", "anna"), field("Password for files", "Sommar-2026"), field("SSH port", str(ssh_port)), w.shot("files-login"), w.click("Show files", wait=1500), w.shot("files-key")
+        check("the SSH key is asked about first", w.has("Trust and connect") and not w.has("File Desktop files"))
+        w.click("Trust and connect", wait=1800), w.shot("files")
+        check("its files show beside the desktop", w.has("File Desktop files") and saved()["files_key"].startswith("ssh-"))
+        w.click("Hide the files", wait=500)
         w.do("click 700 400", "wait 500", "click 700 400", "wait 500")
         check("the mouse arrives, but not the first click", heard("button: Left, pressed: true", 5) and sum("pressed: true" in l for l in lines) == 1, lines[-6:])
         w.click("Send keys to Office PC", wait=500), w.do('click label:"Send Ctrl+Alt+Del"', "wait 500")
@@ -710,7 +750,8 @@ def rdp():
         server.stdin.write("passkey\n"), server.stdin.flush(), w.do("wait 2500"), w.shot("passkey-off")
         check("a passkey is not even offered unless switched on", not w.has("Continue") and not heard("answer 0x0", 1))
         w.click("Go to Office PC", "Use this PC's passkeys there", "Disconnect", wait=700)
-        check("it can be ended", w.has("Connect") and not w.has("Disconnect"))
+        w.click("Show the files", wait=500)
+        check("it can be ended, and its files go with it", w.has("Connect") and not w.has("Disconnect") and not w.has("File Desktop files")), w.click("Hide the files", wait=300)
         log_in("made-up-Pässword"), w.click("Log in", wait=2500)
         server.stdin.write("passkey\n"), server.stdin.flush()
         check("a passkey is asked about", until(lambda: w.has("Refuse all from this connection"), 10)), w.do("wait 700"), w.shot("passkey")
@@ -724,7 +765,7 @@ def rdp():
         server.stdin.write("end\n"), server.stdin.flush()
         check("when the server ends it, the tile goes", until(lambda: not w.has("Office PC: own window"), 10)), w.click("Go to Office PC"), w.shot("ended")
     finally:
-        server.kill(), w.close(), clear(w.data)
+        server.kill(), files.kill(), w.close(), clear(w.data), shutil.rmtree(home)
         print("   the server:", "".join(lines)[-1500:])
 
 
