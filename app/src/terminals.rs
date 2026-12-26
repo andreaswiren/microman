@@ -335,9 +335,10 @@ impl Microman {
                 name: LINUX.into(),
                 networks: vec!["limited".into()],
                 cpus: 2,
-                memory: 2048,
-                // Only text is needed, so its desktop is turned off.
-                bootstrap: ["loginctl enable-linger lxqt", "systemctl set-default multi-user.target", "systemctl mask --now getty@tty1.service", "pkill -x Xorg || true", "hostname linux-terminal"].map(String::from).to_vec(),
+                memory: 1024,
+                disk: 16 << 10,
+                system: crate::builder::ALPINE.into(),
+                desktop: "none".into(),
                 ..Vm::default()
             };
             self.make(vm, cx);
@@ -372,6 +373,9 @@ impl Microman {
         }
         let Some(name) = self.terminals.waiting.clone() else { return };
         let Some(m) = self.machine(&name) else {
+            if self.to_make.iter().any(|vm| vm.name == name) {
+                return cx.notify();
+            }
             // Making it failed, which was said.
             self.terminals.waiting = None;
             return cx.notify();
@@ -724,8 +728,8 @@ impl Microman {
         let small = |name: &'static str, image: &'static str| Button::new(name).label(name).icon(icon(image)).small();
         let body = match (&s.waiting, s.tabs.iter().find(|t| t.id == s.current && !t.away)) {
             (Some(name), _) => {
-                let what = self.machine(name).map_or(String::new(), |m| if m.busy.is_empty() { m.state() } else { m.busy.clone() });
-                let about = if name == LINUX { "A small Debian VM for terminals. It is made the first time, which takes about a minute." } else { "The terminal opens when it is ready." };
+                let what = self.machine(name).map_or("Getting Alpine".to_owned(), |m| if m.busy.is_empty() { m.state() } else { m.busy.clone() });
+                let about = if name == LINUX { "A tiny Alpine VM. It is made the first time." } else { "The terminal opens when it is ready." };
                 v_flex().size_full().items_center().justify_center().gap_2().child(spinner::Spinner::new()).child(format!("{name}: {what}")).child(crate::note(about.into(), &t))
             }
             (None, None) => v_flex().size_full().items_center().justify_center().gap_3().child(crate::note("No terminal is open.".into(), &t)).child(

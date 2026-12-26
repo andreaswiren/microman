@@ -68,6 +68,8 @@ pub struct Settings {
     pub isos: Vec<crate::iso::Source>,
     /// Look for new releases of the ISO files on this PC.
     pub check_isos: bool,
+    /// Package servers of the ready-made systems, where not the usual ones.
+    pub servers: std::collections::BTreeMap<String, String>,
     /// Where new versions of the app are, as owner/name on GitHub. Empty: the
     /// place it was built with.
     pub releases: String,
@@ -113,6 +115,7 @@ impl Default for Settings {
             iso_folder: main.join("ISO files"),
             isos: vec![],
             check_isos: true,
+            servers: Default::default(),
             releases: String::new(),
             backup_folder: main.join("Backups"),
             backup_schedule: Schedule::Off,

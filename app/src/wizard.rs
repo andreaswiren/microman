@@ -285,11 +285,14 @@ impl Microman {
             login.put(&mut vm);
         }
         let system = if vm.is_iso() { self.iso_name(&vm.dvd) } else { "Debian 13 with LXQt".into() };
+        let missing_system = self.system_missing(&vm);
         let homes = vm.homes().unwrap_or_default();
         let addresses = homes.iter().map(|h| format!("{} and {}", h.ip, h.ip6)).collect::<Vec<_>>().join(", ");
         let apps: Vec<_> = vm.apps.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
         let next = if vm.is_iso() {
             "Start the VM and follow the system's own installer. The page After install then shows what it still needs."
+        } else if missing_system {
+            "Debian is downloaded and set up first, which takes a while."
         } else {
             "The first start takes a few minutes, while your apps are installed."
         };

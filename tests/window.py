@@ -528,6 +528,51 @@ def linux():
         w.close(), clear(w.data)
 
 
+def first():
+    """A PC with nothing but the engine: opening a Linux terminal gets Alpine
+    from its own server and makes the terminal system."""
+    data = tempfile.mkdtemp(prefix="mm-")
+    images = data + "/Systems"
+    os.makedirs(images)
+    subprocess.run(["cmd", "/c", "mklink", "/J", os.path.normpath(images + "/engine-test"), os.path.normpath(runner.ENGINE)], check=True, stdout=subprocess.DEVNULL)
+    with open(images + "/system.json", "w") as f:
+        json.dump({"engine": "test"}, f)
+    w = Window(data=data, shots="first", settings={"image_folder": os.path.normpath(images), "iso_folder": os.path.normpath(data + "/ISO files")})
+    name = "Linux terminal"
+    try:
+        start = time.time()
+        w.click("Show the terminals", "Open Linux", wait=1500), w.shot("getting")
+        assert until(lambda: os.path.exists(data + "/ISO files"), 15), "it does not start"
+        made = until(lambda: os.path.exists(images + "/images.json") and "alpine" in open(images + "/images.json").read(), 150)
+        check("it gets Alpine and makes its system", made, f"{time.time() - start:.0f} s, {os.listdir(images)}")
+        if not made:
+            w.shot("failed")
+            return
+        until(lambda: os.path.exists(w.folder(name) + "/vm.json"), 30)
+        vm = w.inside(name)
+        vm.until("running", 60)
+        check("a terminal is there", until(lambda: "%" in w.terminal() or "$" in w.terminal(), 30), f"{time.time() - start:.0f} s: {w.terminal()[-200:]!r}")
+        w.shot("terminal")
+        check("it is Alpine, under its own name", vm.run("cat /etc/hostname; cat /etc/alpine-release").startswith("linux-terminal"), vm.run("cat /etc/alpine-release"))
+        until(lambda: w.saved(name)["given"]["network"], 20)
+        web = "curl -s -o /dev/null -m 10 -w '%{http_code}' "
+        check("IPv4 and IPv6 reach the internet", vm.run(web + "-4 https://dl-cdn.alpinelinux.org/alpine/") == "200" and vm.run(web + "-6 https://deb.debian.org/") == "200", vm.run("ip -br a"))
+        check("the local network is out of reach", vm.run("curl -s -m 4 http://192.168.1.1/; echo $?").splitlines()[-1] != "0")
+        size = os.path.getsize(glob.glob(images + "/alpine-*.qcow2")[0]) / 1e6
+        check("nothing is left of making it", not os.path.exists(images + "/making-alpine") and size < 200, f"{size:.0f} MB")
+        vm.ask("update"), time.sleep(1)
+        check("it updates", until(lambda: not vm.status.get("task") and w.saved(name)["updated"], 60), vm.status)
+        check("nothing went wrong", not vm.status.get("error"), vm.status.get("error"))
+        vm.ask("shutdown"), until(lambda: not glob.glob(data + "/run/*/vm.sock"), 40)
+        w.click("Settings"), w.do("scroll 700 500 0 -2600", "wait 500"), w.shot("settings")
+    finally:
+        w.close()
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='microman.exe'\" | Where-Object { $_.CommandLine -like '*--run-vm*" + os.path.basename(data) + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
+        time.sleep(1)
+        os.rmdir(images + "/engine-test")
+        clear(data)
+
+
 def ssh():
     """The credential store and SSH connections, with a server of our own."""
     port, online = 20000 + os.getpid() % 20000, tempfile.mkdtemp(prefix="mm-online-")
@@ -1111,7 +1156,7 @@ def two():
         [v.stop() for v in vms.values()], clear(data)
 
 
-PARTS = {"update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "split": split, "ssh": ssh}
+PARTS = {"update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

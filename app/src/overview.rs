@@ -253,7 +253,7 @@ impl Microman {
             ))
         });
         let empty = groups.is_empty();
-        let body = v_flex().gap_6().children(self.engine_line(cx)).children(groups).when(empty, |d| {
+        let body = v_flex().gap_6().children(self.engine_line(cx)).children(self.making_lines(cx)).children(groups).when(empty, |d| {
             d.child(note("You have no VMs yet.".into(), &t)).child(h_flex().child(Button::new("first-vm").label("New VM").icon(icon("plus")).primary().on_click(
                 cx.listener(|this, _, window, cx| {
                     let draft = this.new_vm();

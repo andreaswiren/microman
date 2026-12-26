@@ -269,14 +269,15 @@ fn copy_all(from: &Path, to: &Path) -> Result<()> {
 
 /// Commands that make a VM someone else than what it was copied from. They
 /// count from its next start, because the running desktop knows the old name.
-fn identity(name: &str) -> First {
-    let plain: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+fn identity(vm: &Vm) -> First {
+    let plain: String = vm.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let plain = plain.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
     let host = if plain.is_empty() { "vm".to_owned() } else { plain.chars().take(60).collect() };
+    let id = if vm.system == crate::builder::ALPINE { "" } else { "; rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup; ln -sf /etc/machine-id /var/lib/dbus/machine-id" };
     First {
         root: true,
         run: format!(
-            "echo {host} > /etc/hostname; sed -i '/^127.0.1.1/d' /etc/hosts; echo '127.0.1.1 {host}' >> /etc/hosts; rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup; ln -sf /etc/machine-id /var/lib/dbus/machine-id"
+            "echo {host} > /etc/hostname; sed -i '/^127.0.1.1/d' /etc/hosts; echo '127.0.1.1 {host}' >> /etc/hosts; hostname {host}{id}"
         ),
     }
 }
@@ -459,7 +460,7 @@ impl Microman {
                     Ok(()) => Engine::Ready,
                     // An older one still works.
                     Err(e) if System::installed(&this.settings.image_folder).is_some() => {
-                        this.say(format!("The newer Debian image could not be unpacked: {e:#}"), cx);
+                        this.say(format!("The newer VM engine could not be unpacked: {e:#}"), cx);
                         Engine::Ready
                     }
                     Err(e) => Engine::Missing(format!("{e:#}")),
@@ -482,8 +483,8 @@ impl Microman {
                 }
             }
         } else if vm.uefi {
-            return Some("The ready-made Debian starts with BIOS. UEFI is for what you install from an ISO file.".into());
-        } else if vm.system != "debian-13" || vm.desktop != "lxqt" {
+            return Some("Ready-made systems start with BIOS. UEFI is for what you install from an ISO file.".into());
+        } else if !matches!((vm.system.as_str(), vm.desktop.as_str()), (crate::builder::DEBIAN, "lxqt") | (crate::builder::ALPINE, "none")) {
             return Some("This version runs Debian 13 with LXQt, and what you install from an ISO file.".into());
         }
         if let Err(e) = vm.homes() {
@@ -507,7 +508,7 @@ impl Microman {
             _ if !m.busy.is_empty() => Some(format!("Wait until this is done: {}.", m.busy)),
             _ if self.locks.working(name) => Some("Its disk is being encrypted or decrypted.".into()),
             Engine::Missing(e) => Some(e.clone()),
-            Engine::Installing(_) => Some("Debian is still being unpacked.".into()),
+            Engine::Installing(_) => Some("The VM engine is still being unpacked.".into()),
             Engine::Ready => self.unavailable(&m.vm).or_else(|| hardware::problem(&m.vm, self.host)),
         };
         if let Some(why) = refused {
@@ -748,11 +749,17 @@ impl Microman {
         self.make_next(cx);
     }
 
-    fn make_next(&mut self, cx: &mut Context<Self>) {
+    pub fn make_next(&mut self, cx: &mut Context<Self>) {
         if self.making {
             return;
         }
-        let Some(vm) = self.to_make.pop_front() else { return };
+        // One whose system or master is not here yet waits, and lets others pass.
+        let waits = |vm: &Vm| self.system_missing(vm) || self.to_make.iter().any(|v| !vm.clone_of.is_empty() && v.name == vm.clone_of);
+        let next = self.to_make.iter().position(|vm| !waits(vm));
+        let wanted: Vec<_> = self.to_make.iter().filter(|vm| self.system_missing(vm) && self.unavailable(vm).is_none()).map(|vm| vm.system.clone()).collect();
+        wanted.iter().for_each(|system| self.get_system(system, cx));
+        let next = next.or_else(|| self.to_make.iter().position(|vm| self.system_missing(vm) && self.unavailable(vm).is_some()));
+        let Some(vm) = next.and_then(|n| self.to_make.remove(n)) else { return };
         let name = vm.name.clone();
         if let Err(e) = self.begin_making(vm, cx) {
             self.say(format!("{name} was not made: {e:#}"), cx);
@@ -765,7 +772,7 @@ impl Microman {
             bail!("{why}");
         }
         let images = self.settings.image_folder.clone();
-        let system = System::installed(&images).context("Debian is still being unpacked")?;
+        let system = System::installed(&images).context("the VM engine is still being unpacked")?;
         for dvd in [&mut vm.dvd, &mut vm.dvd2] {
             *dvd = self.iso_file(dvd).map_err(anyhow::Error::msg)?;
         }
@@ -789,10 +796,6 @@ impl Microman {
             ..Saved::default()
         };
         saved.share.folder = self.settings.main_folder.join("Shared").join(&vm.name);
-        // Removing the apps that came with it takes minutes and saves nothing.
-        if vm.name == crate::terminals::LINUX {
-            saved.synced = Some(vec![]);
-        }
         // What its source did not get to do yet comes along.
         let has = source.as_ref().map(|(.., s)| s.vm.apps.clone()).unwrap_or_default();
         if let Some((.., s)) = &source {
@@ -806,7 +809,10 @@ impl Microman {
             // Nothing of ours is in there to do anything.
             (saved.first, saved.synced) = (vec![], Some(vec![]));
         } else {
-            saved.first.insert(0, identity(&vm.name));
+            if vm.system == crate::builder::ALPINE {
+                (saved.synced, saved.entries) = (Some(vec![]), vec![]);
+            }
+            saved.first.insert(0, identity(&vm));
             saved.first.extend(store::first(&self.library, &vm, &has)?);
         }
         // The image is this large, and a disk cannot be made smaller.
@@ -1170,8 +1176,9 @@ mod tests {
 
     #[test]
     fn a_name_cannot_add_a_command() {
-        let run = identity("PAW $(reboot); 'Ö' & co").run;
+        let named = |name: &str| crate::template::Vm { name: name.into(), ..Default::default() };
+        let run = identity(&named("PAW $(reboot); 'Ö' & co")).run;
         assert!(run.starts_with("echo paw-reboot-co > /etc/hostname;"), "{run}");
-        assert!(identity("åäö").run.starts_with("echo vm > "));
+        assert!(identity(&named("åäö")).run.starts_with("echo vm > "));
     }
 }

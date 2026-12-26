@@ -23,6 +23,7 @@ use crate::{Microman, icon, note, option, page, settings};
 
 const DAY: i64 = 24 * 60 * 60;
 pub const DRIVERS: &str = "virtio-win";
+pub const ALPINE: &str = "alpine";
 
 /// Where a system's ISO file comes from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +61,18 @@ pub fn sources(own: &[Source]) -> Vec<Source> {
         }
     }
     all
+}
+
+/// Downloads the newest release. Looked up anew, so that it is the newest.
+pub fn fetch(source: &Source, folder: &Path, progress: &Progress, must_check: bool) -> anyhow::Result<(Found, PathBuf)> {
+    let web = Web::new();
+    let found = web.find(&source.address, &source.checksum)?;
+    anyhow::ensure!(!must_check || !found.sum.is_empty(), "{} has no checksum. Set one under ISO files", source.name);
+    std::fs::create_dir_all(folder)?;
+    let to = folder.join(&found.file);
+    web.download(&found, &to, progress)?;
+    let file = if found.file.to_lowercase().ends_with(".zip") { release::unzip(&to)? } else { to };
+    Ok((found, file))
 }
 
 /// A file on this PC.
@@ -220,14 +233,7 @@ impl Microman {
         let (folder, p) = (self.settings.iso_folder.clone(), progress.clone());
         let source = s.clone();
         let work = cx.background_executor().spawn(async move {
-            // Looked up anew, so that it is the newest.
-            let web = Web::new();
-            let found = web.find(&source.address, &source.checksum)?;
-            std::fs::create_dir_all(&folder)?;
-            let to = folder.join(&found.file);
-            web.download(&found, &to, &p)?;
-            let file = if found.file.to_lowercase().ends_with(".zip") { release::unzip(&to)? } else { to };
-            anyhow::Ok((found, file))
+            fetch(&source, &folder, &p, false)
         });
         cx.spawn(async move |this, cx| {
             let mut work = std::pin::pin!(work);
@@ -242,10 +248,7 @@ impl Microman {
                 this.isos.loading.remove(&s.id);
                 match result {
                     Ok((found, file)) => {
-                        let kept = Kept { file, release: found.file.clone(), checked: !found.sum.is_empty() };
-                        this.isos.book.kept.insert(s.id.clone(), kept);
-                        this.isos.save();
-                        this.isos.found.insert(s.id.clone(), Ok(found));
+                        this.keep_iso(&s.id, found, file);
                         this.say(format!("{} is ready to install", s.name), cx);
                     }
                     Err(_) if progress.stop.load(Relaxed) => {}
@@ -256,6 +259,17 @@ impl Microman {
             });
         })
         .detach();
+    }
+
+    pub fn keep_iso(&mut self, id: &str, found: Found, file: PathBuf) {
+        let kept = Kept { file, release: found.file.clone(), checked: !found.sum.is_empty() };
+        self.isos.book.kept.insert(id.to_owned(), kept);
+        self.isos.save();
+        self.isos.found.insert(id.to_owned(), Ok(found));
+    }
+
+    pub fn kept_iso(&self, id: &str) -> Option<PathBuf> {
+        self.isos.kept(id).map(|k| k.file.clone())
     }
 
     fn use_iso_file(&mut self, id: &str, path: String, cx: &mut Context<Self>) {

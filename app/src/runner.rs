@@ -502,7 +502,8 @@ impl Runner {
             return;
         }
         self.log.say("the VM is ready");
-        match guest.refresh() {
+        let system = Saved::load(&self.folder).map(|s| s.vm.system).unwrap_or_default();
+        match guest.refresh(&system) {
             Ok(true) => self.log.say("our programs in the VM were updated"),
             Ok(false) => {}
             Err(e) => self.log.say(&format!("our programs in the VM: {e:#}")),

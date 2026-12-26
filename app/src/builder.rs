@@ -36,7 +36,7 @@ pub const ALPINE: &str = "alpine";
 pub const DEBIAN: &str = "debian-13";
 
 pub const KINDS: [Kind; 2] = [
-    Kind { id: DEBIAN, name: "Debian 13 with LXQt", icon: "monitor", gb: store::IMAGE_GB, room: 16, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring", memory: 4096 },
+    Kind { id: DEBIAN, name: "Debian 13 with LXQt", icon: "monitor", gb: store::IMAGE_GB, room: 16, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096 },
     Kind { id: ALPINE, name: "Alpine Linux for terminals", icon: "terminal", gb: 16, room: 2, server: "https://dl-cdn.alpinelinux.org/alpine", tools: "grub grub-bios", memory: 1024 },
 ];
 

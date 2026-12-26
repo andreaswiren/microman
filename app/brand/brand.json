@@ -2,7 +2,7 @@
   "name": "Microman",
   "id": "microman",
   "publisher": "",
-  "releases": "",
+  "releases": "andreaswiren/microman",
   "colors": {
     "dark": { "background": "#262728", "accent": "#8fe3a0" },
     "light": { "background": "#f6f7f6", "accent": "#1f7a44" }

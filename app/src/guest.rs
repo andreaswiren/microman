@@ -149,9 +149,11 @@ impl Guest {
     }
 
     /// Brings our own files in the VM up to date with this program.
-    pub fn refresh(&self) -> Result<bool> {
+    pub fn refresh(&self, system: &str) -> Result<bool> {
+        let alpine = system == crate::builder::ALPINE;
         let mut script = String::new();
-        for (path, mode, text) in FILES {
+        let files = if alpine { &ALPINE_FILES[..] } else { &FILES[..] };
+        for (path, mode, text) in files {
             let text = text.replace("\r\n", "\n");
             let sum = format!("{:x}", Sha256::digest(&text));
             let data = base64::prelude::BASE64_STANDARD.encode(&text);
@@ -169,9 +171,10 @@ impl Guest {
             let agent = "/usr/local/bin/compact-agent";
             self.run(false, &format!("pkill -u 1000 -f {agent} && sleep 0.5; [ -S /tmp/.X11-unix/X0 ] && setsid -f {agent} >/dev/null 2>&1 </dev/null; true"))?;
         }
-        if text.contains("compact-control") {
+        if text.contains("-control") {
             // It carries this request, so it is started again after the answer.
-            self.run(true, "systemd-run --quiet --collect sh -c 'sleep 0.3; systemctl restart compact-control'")?;
+            let restart = if alpine { "setsid -f sh -c 'sleep 0.3; rc-service microman restart' >/dev/null 2>&1 </dev/null" } else { "systemd-run --quiet --collect sh -c 'sleep 0.3; systemctl restart compact-control'" };
+            self.run(true, restart)?;
             self.state.lock().unwrap().ready = false;
             if !self.wait(Duration::from_secs(30)) {
                 bail!("the control service did not start again");
@@ -180,6 +183,13 @@ impl Guest {
         Ok(!text.is_empty())
     }
 }
+
+/// The same for Alpine, which has no desktop.
+const ALPINE_FILES: [(&str, &str, &str); 3] = [
+    ("/usr/local/bin/compact-files", "755", include_str!("../../image/files/usr/local/bin/compact-files")),
+    ("/usr/local/sbin/compact-control", "755", include_str!("../../image/files/usr/local/sbin/compact-control")),
+    ("/usr/local/sbin/microman-control", "755", include_str!("../../image/alpine/files/usr/local/sbin/microman-control")),
+];
 
 /// Our own programs in the VM.
 const FILES: [(&str, &str, &str); 5] = [

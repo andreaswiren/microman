@@ -8,7 +8,12 @@ if [ -z "${INSIDE:-}" ]; then
   echo "== Fetching Debian's tools"
   T=/work/tools
   mkfs.ext4 -q -E lazy_itable_init=1,lazy_journal_init=1 /dev/vdb; mkdir -p $T; mount /dev/vdb $T
-  debootstrap --variant=minbase --include=ca-certificates,mmdebstrap,debian-archive-keyring,zstd,xz-utils,parted,fdisk,e2fsprogs,udev,grub-pc-bin,curl,gnupg,python3-minimal trixie $T "$MIRROR" >/tmp/tools.log 2>&1 || { tail -20 /tmp/tools.log; exit 1; }
+  # A server that does not answer once is asked again.
+  for try in 1 2 3; do
+    debootstrap --variant=minbase --include=ca-certificates,mmdebstrap,debian-archive-keyring,zstd,xz-utils,parted,fdisk,e2fsprogs,udev,grub-pc-bin,curl,gnupg,python3-minimal trixie $T "$MIRROR" >/tmp/tools.log 2>&1 && break
+    [ $try = 3 ] && { tail -20 /tmp/tools.log; exit 1; }
+    umount -R $T/proc $T/sys 2>/dev/null || true; rm -rf $T/debootstrap; sleep 10
+  done
   mkdir -p $T/src/image; cp -r "$SRC/." $T/src/image/; cp "$SRC/debian/packages.txt" $T/src/image/; cp /etc/resolv.conf $T/etc/
   for m in dev proc sys; do mount --rbind /$m $T/$m; done; mkdir -p $T/dev/pts; mount -t devpts devpts $T/dev/pts 2>/dev/null || true
   exec chroot $T /usr/bin/env -i INSIDE=1 PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DISK=$DISK MIRROR="$MIRROR" bash /src/image/debian/build.sh
@@ -31,7 +36,9 @@ echo "== Preparing the disk"
 printf 'label: dos\nstart=2048, type=83, bootable\n' | sfdisk -q "$DISK"
 for i in $(seq 50); do [ -b "$PART" ] && break; sleep 0.1; done
 mkfs.ext4 -q -L clxqt-root -E lazy_itable_init=1,lazy_journal_init=1,discard "$PART"
-mount "$PART" "$ROOT"
+# Its device is made anew after the partition table was written.
+for i in $(seq 20); do mount "$PART" "$ROOT" 2>/dev/null && break; sleep 0.5; done
+mountpoint -q "$ROOT"
 
 echo "== Checking the signing keys"
 KEYS=$(mktemp -d /work/keys.XXXXXX)

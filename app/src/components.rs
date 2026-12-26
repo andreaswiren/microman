@@ -1,0 +1,199 @@
+//! The ready-made systems on this PC: making them, once a VM needs one or the
+//! user asks for it, and where they come from.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::*;
+use gpui_kit::*;
+
+use crate::builder::{self, ALPINE, Build, DEBIAN, KINDS};
+use crate::look::{card, row};
+use crate::machines::size;
+use crate::template::Vm;
+use crate::{Microman, icon, iso, store};
+
+#[derive(Default)]
+pub struct Components {
+    working: Vec<(&'static str, Arc<Build>)>,
+    /// What went wrong last.
+    failed: Vec<(&'static str, String)>,
+    servers: Vec<Entity<InputState>>,
+}
+
+impl Components {
+    pub fn new(settings: &crate::settings::Settings, window: &mut Window, cx: &mut Context<Microman>) -> (Self, Vec<Subscription>) {
+        let mut follow = vec![];
+        let servers = KINDS.iter().map(|k| {
+            let now = settings.servers.get(k.id).cloned().unwrap_or_default();
+            let field = cx.new(|cx| InputState::new(window, cx).default_value(now).placeholder(k.server));
+            follow.push(cx.subscribe(&field, move |this: &mut Microman, field, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    let text = field.read(cx).value().trim().to_owned();
+                    match text.as_str() {
+                        "" => drop(this.settings.servers.remove(k.id)),
+                        text if builder::check_server(text).is_ok() => drop(this.settings.servers.insert(k.id.into(), text.into())),
+                        _ => {}
+                    }
+                    this.save_settings(cx);
+                    cx.notify();
+                }
+            }));
+            field
+        });
+        let servers = servers.collect();
+        (Components { servers, ..Self::default() }, follow)
+    }
+
+    pub fn working(&self, system: &str) -> bool {
+        self.working.iter().any(|w| w.0 == system)
+    }
+}
+
+/// "Installing Debian", or how much of the ISO file is here.
+fn progress(b: &Build) -> String {
+    let (done, all) = (b.download.done.load(Relaxed), b.download.size.load(Relaxed));
+    if all > 0 && done < all { format!("Downloading Alpine: {} of {}", size(done), size(all)) } else { b.step.lock().unwrap().clone() }
+}
+
+impl Microman {
+    fn server(&self, system: &str) -> String {
+        let usual = builder::kind(system).map_or("", |k| k.server);
+        self.settings.servers.get(system).cloned().unwrap_or_else(|| usual.to_owned())
+    }
+
+    /// Whether a VM has to wait until its system is on this PC.
+    pub fn system_missing(&self, vm: &Vm) -> bool {
+        !vm.is_iso() && vm.clone_of.is_empty() && !store::images(&self.settings.image_folder).contains_key(&vm.system)
+    }
+
+    /// Downloads and makes a system, or makes it anew.
+    pub fn get_system(&mut self, system: &str, cx: &mut Context<Self>) {
+        let Some(kind) = builder::kind(system) else { return };
+        if self.components.working(kind.id) {
+            return;
+        }
+        self.components.failed.retain(|f| f.0 != kind.id);
+        let build = Arc::new(Build::default());
+        self.components.working.push((kind.id, build.clone()));
+        let (images, folder, kept) = (self.settings.image_folder.clone(), self.settings.iso_folder.clone(), self.kept_iso(iso::ALPINE));
+        let source = self.iso_sources().into_iter().find(|s| s.id == iso::ALPINE);
+        let servers = [self.server(ALPINE), self.server(DEBIAN)];
+        let b = build.clone();
+        let work = cx.background_executor().spawn(async move {
+            let (found, file) = match kept {
+                Some(file) => (None, file),
+                None => {
+                    b.say("Looking for Alpine");
+                    let source = source.ok_or_else(|| anyhow::anyhow!("Alpine is not among the ISO files"))?;
+                    let (found, file) = iso::fetch(&source, &folder, &b.download, true)?;
+                    (Some(found), file)
+                }
+            };
+            let made = builder::make(kind, &images, &file, [&servers[0], &servers[1]], &b);
+            anyhow::Ok((found, file, made))
+        });
+        cx.spawn(async move |this, cx| {
+            let mut work = std::pin::pin!(work);
+            let result = loop {
+                let tick = std::pin::pin!(cx.background_executor().timer(Duration::from_millis(500)));
+                match futures::future::select(work.as_mut(), tick).await {
+                    futures::future::Either::Left((result, _)) => break result,
+                    futures::future::Either::Right(_) => drop(this.update(cx, |_, cx| cx.notify())),
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.components.working.retain(|w| w.0 != kind.id);
+                let result = result.and_then(|(found, file, made)| {
+                    if let Some(found) = found {
+                        this.keep_iso(iso::ALPINE, found, file);
+                    }
+                    made
+                });
+                match result {
+                    Ok(()) => this.say(format!("{} is ready", kind.name), cx),
+                    Err(e) => {
+                        let stopped = build.stop.load(Relaxed) || build.download.stop.load(Relaxed);
+                        // The VMs that waited for it would only try again.
+                        this.to_make.retain(|vm| vm.system != kind.id || !vm.clone_of.is_empty());
+                        if !stopped {
+                            this.components.failed.push((kind.id, format!("{e:#}")));
+                            this.say(format!("{} was not made: {e:#}", kind.name), cx);
+                        }
+                    }
+                }
+                this.make_next(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn drop_system(&mut self, system: &str, cx: &mut Context<Self>) {
+        if self.machines.iter().any(|m| !m.vm.is_iso() && m.vm.system == system) || self.making {
+            return self.say("VMs are built on it. Delete those first", cx);
+        }
+        if let Err(e) = store::drop_images(&self.settings.image_folder, system) {
+            self.say(format!("It was not removed: {e:#}"), cx);
+        }
+        cx.notify();
+    }
+
+    /// What is being made now, above a page.
+    pub fn making_lines(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let t = cx.theme().clone();
+        let line = |(id, b): &(&'static str, Arc<Build>)| {
+            let name = builder::kind(id).map_or(*id, |k| k.name);
+            let stop = b.clone();
+            h_flex()
+                .p_3()
+                .gap_3()
+                .rounded(t.radius)
+                .border_1()
+                .border_color(t.border)
+                .child(spinner::Spinner::new())
+                .child(div().flex_1().min_w_0().child(format!("{name}: {}", progress(b))))
+                .child(Button::new(SharedString::from(format!("stop-making-{id}"))).label("Stop").small().accessibility_label(format!("Stop making {name}")).on_click(move |_, _, _| {
+                    stop.stop.store(true, Relaxed);
+                    stop.download.stop.store(true, Relaxed);
+                }))
+        };
+        self.components.working.iter().map(line).collect()
+    }
+
+    /// The card in the settings.
+    pub fn components_card(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let have = store::images(&self.settings.image_folder);
+        let mut rows = vec![];
+        for (k, field) in KINDS.iter().zip(&self.components.servers) {
+            let here = have.get(k.id);
+            let working = self.components.working.iter().find(|w| w.0 == k.id);
+            let failed = self.components.failed.iter().find(|f| f.0 == k.id);
+            let state = match (working, failed, here) {
+                (Some((_, b)), ..) => progress(b),
+                (_, Some((_, why)), _) => format!("Failed: {why}"),
+                (.., Some(i)) => {
+                    let bytes = self.settings.image_folder.join(&i.file).metadata().map_or(0, |m| m.len());
+                    format!("{}{}", size(bytes), if i.made.is_empty() { String::new() } else { format!(", made {}", i.made) })
+                }
+                _ => "Not on this PC yet".into(),
+            };
+            let button = |what: &str| Button::new(SharedString::from(format!("{what}-{}", k.id))).small().disabled(working.is_some());
+            let label = if here.is_some() { "Make anew" } else { "Install" };
+            rows.push(
+                row(k.icon, k.name, state, &t)
+                    .child(button("get-system").label(label).accessibility_label(format!("{label} {}", k.name)).on_click(cx.listener(|this, _, _, cx| this.get_system(k.id, cx))))
+                    .children(here.map(|_| button("drop-system").icon(icon("trash-2")).tooltip("Remove").accessibility_label(format!("Remove {}", k.name)).on_click(cx.listener(|this, _, _, cx| this.drop_system(k.id, cx))))),
+            );
+            let typed = field.read(cx).value().trim().to_owned();
+            let wrong = if typed.is_empty() { None } else { builder::check_server(&typed).err() };
+            rows.push(row("link", "Package server", wrong.map(|e| e.to_string()).unwrap_or_default(), &t).child(div().w(px(320.)).child(Input::new(field).aria_label(format!("Package server of {}", k.name)))));
+        }
+        card("Ready-made systems", &t, rows)
+    }
+}

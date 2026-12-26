@@ -16,6 +16,7 @@ mod bridge;
 mod browser;
 mod clipboard;
 mod clone;
+mod components;
 mod copies;
 mod credentials;
 mod engine;
@@ -142,6 +143,7 @@ struct Microman {
     /// Programs that wait for the user's answer.
     approvals: Vec<mcp::Question>,
     release_page: Entity<InputState>,
+    components: components::Components,
     new_step: usize,
     new_login: login::Form,
     vm_login: login::Form,
@@ -254,6 +256,8 @@ impl Microman {
                 this.typed_release_page(cx);
             }
         }));
+        let (components, follow) = components::Components::new(&settings, window, cx);
+        _changes.extend(follow);
         let (notes, follow) = notes::Notes::new(window, cx);
         _changes.extend(follow);
         let (isos, follow) = iso::Isos::new(window, cx);
@@ -269,6 +273,7 @@ impl Microman {
             access: Default::default(),
             approvals: vec![],
             release_page,
+            components,
             new_step: 0,
             new_login,
             vm_login,

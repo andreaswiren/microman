@@ -7,7 +7,7 @@ ENGINE_FOLDER has bin/. The ISO file is Alpine's own "virt" one.
 import io, os, shutil, subprocess, sys, tarfile, time
 here = os.path.dirname(os.path.abspath(__file__))
 SERVER = {"alpine": "https://dl-cdn.alpinelinux.org/alpine", "debian": "https://deb.debian.org/debian"}
-TOOLS = {"alpine": "grub grub-bios", "debian": "debootstrap debian-archive-keyring"}
+TOOLS = {"alpine": "grub grub-bios", "debian": "debootstrap debian-archive-keyring wget"}
 GB = {"alpine": 16, "debian": 64}
 
 

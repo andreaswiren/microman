@@ -138,7 +138,7 @@ impl Microman {
         }
     }
 
-    /// While Debian and the engine are not ready.
+    /// While the engine is not ready.
     pub fn engine_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = cx.theme();
         let line = h_flex().p_3().gap_3().rounded(t.radius).border_1();
@@ -146,7 +146,7 @@ impl Microman {
             Engine::Ready => None,
             Engine::Installing(p) => {
                 let percent = p.load(std::sync::atomic::Ordering::Relaxed);
-                Some(line.border_color(t.border).child("Unpacking Debian and the VM engine").child(Progress::new("unpacking").value(percent.into()).w(px(200.))).child(format!("{percent} %")))
+                Some(line.border_color(t.border).child("Unpacking the VM engine").child(Progress::new("unpacking").value(percent.into()).w(px(200.))).child(format!("{percent} %")))
             }
             Engine::Missing(e) => Some(
                 line.items_start()
@@ -356,6 +356,7 @@ impl Microman {
                         template_folder: old.template_folder,
                         iso_folder: old.iso_folder,
                         isos: old.isos,
+                        servers: old.servers,
                         releases: old.releases,
                         backup_folder: old.backup_folder,
                         custom: old.custom,
@@ -411,6 +412,7 @@ impl Microman {
                     row("network", "Network", "Internet only: this PC and the local network are unreachable", &t).children(networks),
                     row("keyboard", "First keyboard layout", "", &t).children(choices!(keyboard, "Swedish" => "se", "English (US)" => "us")),
                 ]))
+                .child(self.components_card(cx))
                 .child(card("Backups", &t, vec![
                     row("archive", "Back up all VMs", "Each while it is shut down and unlocked, if it was used since last time", &t).children(choices!(backup_schedule,
                         "Off" => Schedule::Off, "Every day" => Schedule::Daily, "Every week" => Schedule::Weekly)),
