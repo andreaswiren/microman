@@ -145,7 +145,7 @@ impl Guest {
             let text = text.replace("\r\n", "\n");
             let sum = format!("{:x}", Sha256::digest(&text));
             let data = base64::prelude::BASE64_STANDARD.encode(&text);
-            script += &format!("echo '{sum}  {path}' | sha256sum -c --status 2>/dev/null || {{ echo {data} | base64 -d > {path}.new && chmod {mode} {path}.new && mv {path}.new {path} && echo new {path}; }}\n");
+            script += &format!("echo '{sum}  {path}' | sha256sum -c --status 2>/dev/null || {{ mkdir -p \"$(dirname {path})\"; echo {data} | base64 -d > {path}.new && chmod {mode} {path}.new && mv {path}.new {path} && echo new {path}; }}\n");
         }
         let (text, code) = self.run(true, &script)?;
         if code != 0 {
@@ -153,6 +153,9 @@ impl Guest {
         }
         if text.contains("sysctl.d") {
             self.run(true, "sysctl -q -p /etc/sysctl.d/60-ping.conf")?;
+        }
+        if text.contains(".desktop") {
+            self.run(true, "update-desktop-database -q /usr/local/share/applications")?;
         }
         if text.contains("compact-agent") {
             // It is started with the desktop. This one follows the newer file.
@@ -180,10 +183,15 @@ const ALPINE_FILES: [(&str, &str, &str); 3] = [
 ];
 
 /// Our own programs in the VM.
-const FILES: [(&str, &str, &str); 5] = [
+const FILES: [(&str, &str, &str); 10] = [
     ("/etc/sysctl.d/60-ping.conf", "644", include_str!("../../image/files/etc/sysctl.d/60-ping.conf")),
     ("/usr/local/bin/compact-agent", "755", include_str!("../../image/files/usr/local/bin/compact-agent")),
     ("/usr/local/bin/compact-files", "755", include_str!("../../image/files/usr/local/bin/compact-files")),
     ("/usr/local/sbin/compact-control", "755", include_str!("../../image/files/usr/local/sbin/compact-control")),
     ("/usr/local/bin/lxqt-config-monitor", "755", include_str!("../../image/files/usr/local/bin/lxqt-config-monitor")),
+    ("/usr/local/bin/3d", "755", include_str!("../../image/files/usr/local/bin/3d")),
+    ("/usr/local/bin/windows-app", "755", include_str!("../../image/files/usr/local/bin/windows-app")),
+    ("/usr/local/share/applications/windows-app.desktop", "644", include_str!("../../image/files/usr/local/share/applications/windows-app.desktop")),
+    ("/etc/xdg/mimeapps.list", "644", include_str!("../../image/files/etc/xdg/mimeapps.list")),
+    ("/etc/X11/xinit/xinitrc.d/50-microman", "755", include_str!("../../image/files/etc/X11/xinit/xinitrc.d/50-microman")),
 ];

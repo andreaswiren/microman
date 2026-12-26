@@ -27,6 +27,7 @@ use crate::{brand, typing};
 const NEW: &str = "2026-07-28";
 const OLD: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const PATH: &str = "/mcp";
+pub const AS_ADMIN: &str = "as administrator: ";
 const MOST_HEAD: u64 = 64 << 10;
 const MOST_BODY: usize = 4 << 20;
 const MOST_AT_ONCE: usize = 32;
@@ -93,6 +94,8 @@ pub struct Target {
     pub screen: Option<Arc<Screen>>,
     /// Of the VM's process. None: nothing of ours runs in the VM.
     pub socket: Option<PathBuf>,
+    /// Of the process of a VM that has a guest agent, and whether it is Windows.
+    pub agent: Option<(PathBuf, bool)>,
     pub keyboard: String,
 }
 
@@ -357,7 +360,7 @@ const TOOLS: &[Tool] = &[
     ("scroll", Some(Right::Control), "Turns the mouse wheel at a place.", &[VM, X, Y, ("steps", "integer", true, "Down if positive, up if negative, at most 50")]),
     ("press_keys", Some(Right::Control), "Presses keys together, such as [\"ctrl\", \"s\"] or [\"enter\"].", &[VM, ("keys", "array", true, "Names: ctrl, shift, alt, altgr, win, enter, tab, esc, backspace, delete, up, down, left, right, home, end, pageup, pagedown, f1 to f12, or a single letter")]),
     ("type_text", Some(Right::Control), "Types text where the cursor is. A line break presses Enter.", &[VM, ("text", "string", true, "At most 2000 letters that are on the VM's keyboard")]),
-    ("run_command", Some(Right::Run), "Runs a shell command in the VM and gives its output and exit code.", &[VM, ("command", "string", true, "For sh"), ("seconds", "integer", false, "Stops it after this time. 60 if not given, at most 600"), ("as_root", "boolean", false, "As administrator")]),
+    ("run_command", Some(Right::Run), "Runs a shell command in the VM and gives its output and exit code. In a Windows VM it is PowerShell. In a VM that was installed from an ISO file it always runs as administrator, outside the desktop.", &[VM, ("command", "string", true, "For sh, or for PowerShell in Windows"), ("seconds", "integer", false, "Stops it after this time. 60 if not given, at most 600"), ("as_root", "boolean", false, "As administrator")]),
     ("list_files", Some(Right::Read), "Lists a folder in the VM.", &[VM, ("path", "string", true, "Full path")]),
     ("read_file", Some(Right::Read), "Reads a text file in the VM, up to 1 MB.", &[VM, ("path", "string", true, "Full path")]),
     ("write_file", Some(Right::Write), "Writes a text file in the VM, up to 1 MB.", &[VM, ("path", "string", true, "Full path"), ("text", "string", true, "All that will be in it"), ("overwrite", "boolean", false, "Needed if the file is there already")]),
@@ -417,7 +420,7 @@ fn detail(tool: &str, a: &Value) -> String {
         "click" | "move_mouse" | "scroll" | "drag" => format!("at {}, {}", a["x"], a["y"]),
         "press_keys" => a["keys"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("+"),
         "type_text" => format!("{} letters", text("text").chars().count()),
-        "run_command" => format!("{}{}", if a["as_root"] == true { "as administrator: " } else { "" }, text("command")),
+        "run_command" => format!("{}{}", if a["as_root"] == true { AS_ADMIN } else { "" }, text("command")),
         "write_file" => format!("{} ({} bytes)", text("path"), text("text").len()),
         "list_files" | "read_file" => text("path").to_owned(),
         _ => String::new(),
@@ -440,6 +443,7 @@ fn call(tool: &Tool, given: &Value, grant: &Grant, hash: &str, ask: &Ask) -> Res
     let Some(target) = target else { return Ok(say("Done")) };
     let screen = || target.screen.clone().context("The VM has no screen yet");
     let socket = || target.socket.clone().context("This works only in VMs that were made from a template, once they have started. Use the screen instead");
+    let runs = || target.agent.as_ref().map(|a| a.0.clone()).or(target.socket.clone()).context("The VM needs a guest agent for this. Its page After install tells how. Use the screen instead");
     let place = |x: &str, y: &str| -> Result<(Arc<Screen>, u32, u32)> {
         let s = screen()?;
         let p = s.picture().context("The VM shows no picture right now")?;
@@ -525,13 +529,17 @@ fn call(tool: &Tool, given: &Value, grant: &Grant, hash: &str, ask: &Ask) -> Res
         }
         "run_command" => {
             let seconds = a["seconds"].as_u64().unwrap_or(60).clamp(1, 600);
+            if let Some((socket, true)) = &target.agent {
+                let request = json!({ "op": "exec", "cmd": a["command"], "seconds": seconds });
+                let (out, code) = ask_vm(socket, &request, Duration::from_secs(seconds + 45))?;
+                return Ok(ended(out, &code));
+            }
             let command = BASE64_STANDARD.encode(a["command"].as_str().unwrap_or_default());
             ensure!(command.len() < 100_000, "the command is too long");
             // Coded, so that no sign in it means something on the way.
             let whole = format!("timeout -k 5 {seconds} sh -c \"$(echo {command} | base64 -d)\" 2>&1 </dev/null");
-            let (out, code) = ask_vm(&socket()?, &json!({ "op": "exec", "root": a["as_root"] == true, "cmd": whole }), Duration::from_secs(seconds + 15))?;
-            let code = code.as_i64().unwrap_or(-1);
-            say(format!("{out}\n[exit code {code}{}]", if code == 124 { ", stopped after its time was over" } else { "" }))
+            let (out, code) = ask_vm(&runs()?, &json!({ "op": "exec", "root": a["as_root"] == true, "cmd": whole, "seconds": seconds + 10 }), Duration::from_secs(seconds + 45))?;
+            ended(out, &code)
         }
         "list_files" => {
             let l = crate::files::listing(files(&socket()?, json!({ "op": "list", "path": a["path"] }))?)?;
@@ -558,11 +566,16 @@ fn call(tool: &Tool, given: &Value, grant: &Grant, hash: &str, ask: &Ask) -> Res
     })
 }
 
+fn ended(out: String, code: &Value) -> Value {
+    let code = code.as_i64().unwrap_or(-1);
+    say(format!("{out}\n[exit code {code}{}]", if code == 124 { ", stopped after its time was over" } else { "" }))
+}
+
 fn nap(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-fn press(s: &Screen, keys: &[u32]) {
+pub fn press(s: &Screen, keys: &[u32]) {
     keys.iter().for_each(|k| s.key(*k, true));
     nap(8);
     keys.iter().rev().for_each(|k| s.key(*k, false));

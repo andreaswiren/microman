@@ -86,6 +86,11 @@ impl Machine {
         self.runs() && !self.vm.is_iso()
     }
 
+    /// A guest agent answers in a VM that was installed from an ISO file.
+    pub fn has_agent(&self) -> bool {
+        self.running && self.vm.is_iso() && !self.status.agent.is_empty()
+    }
+
     pub fn runs(&self) -> bool {
         self.running && self.status.state == State::Running
     }
@@ -801,7 +806,7 @@ impl Microman {
         let has = source.as_ref().map(|(.., s)| s.vm.apps.clone()).unwrap_or_default();
         if let Some((.., s)) = &source {
             (saved.synced, saved.first, saved.updated) = (s.synced.clone(), s.first.clone(), s.updated);
-            (saved.keyboard, saved.plain_graphics) = (s.keyboard.clone(), s.plain_graphics);
+            (saved.keyboard, saved.plain_graphics, saved.vulkan) = (s.keyboard.clone(), s.plain_graphics, s.vulkan);
             (saved.to_vm, saved.from_vm) = (s.to_vm, s.from_vm);
             // The copy has the same login, but is a new VM to cloud-init.
             (saved.given, saved.secret) = (store::Given { cloud_init: String::new(), problems: String::new(), ..s.given.clone() }, s.secret.clone());
@@ -1133,6 +1138,19 @@ impl Microman {
     pub fn follow_keyboard(&mut self, cx: &mut Context<Self>) {
         let (tell, mut changes) = unbounded();
         crate::input::tell(tell);
+        let (full, mut asked) = unbounded();
+        crate::input::tell_full(full);
+        cx.spawn(async move |this, cx| {
+            while asked.next().await.is_some() {
+                let this = this.clone();
+                cx.update(|cx| {
+                    if let Some(window) = cx.active_window() {
+                        let _ = window.update(cx, |_, window, cx| this.update(cx, |this, cx| this.fullscreen_here(true, window, cx)));
+                    }
+                });
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             while changes.next().await.is_some() {
                 if this.update(cx, |this, cx| this.tell_focus(cx)).is_err() {

@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+"""Starts a program with the best 3D this VM has: 3d blender
+
+With "3D for programs such as Blender" on, that is the PC's graphics card.
+Otherwise the processor draws, which is slow but has everything too."""
+import array
+import fcntl
+import glob
+import os
+import struct
+import sys
+
+VENUS = 4
+
+
+def on_the_card():
+    """Whether the virtual graphics card passes Vulkan on to the PC's."""
+    for card in glob.glob("/dev/dri/renderD*"):
+        try:
+            with open(card, "rb") as f:
+                kinds = array.array("Q", [0])
+                # DRM_IOCTL_VIRTGPU_GETPARAM, VIRTGPU_PARAM_SUPPORTED_CAPSET_IDs
+                fcntl.ioctl(f, 0xC0106443, struct.pack("QQ", 7, kinds.buffer_info()[0]))
+                if kinds[0] >> VENUS & 1:
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
+    print(__doc__)
+    print("Now: " + ("the PC's graphics card" if on_the_card() else "the processor"))
+    sys.exit()
+if on_the_card():
+    # OpenGL goes through Vulkan. A window's picture is handed over as plain
+    # memory, because the PC's driver cannot share its own.
+    os.environ.update(MESA_LOADER_DRIVER_OVERRIDE="zink", MESA_VK_WSI_DEBUG="sw", VN_PERF="no_async_present")
+else:
+    os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
+try:
+    os.execvp(sys.argv[1], sys.argv[1:])
+except OSError as e:
+    sys.exit(f"3d: {sys.argv[1]}: {e.strerror}")

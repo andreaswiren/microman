@@ -84,8 +84,33 @@ index 9462cef..361f4fc 100644
        }
     }
  
+diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
+index c6b6d81..06693c7 100644
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -178,7 +178,7 @@ proxy_context_sync_thread(void *arg)
+ 
+    while (!ctx->sync_thread.stop) {
+ #ifdef _WIN32
+-      HANDLE event = (HANDLE)_get_osfhandle(ctx->sync_thread.fence_eventfd);
++      HANDLE event = os_get_win32_handle_from_fd(ctx->sync_thread.fence_eventfd);
+       DWORD wait_ret = WaitForSingleObject(event, 100); /* 100ms timeout */
+       if (wait_ret == WAIT_FAILED) {
+          proxy_log("failed to wait on fence event");
+@@ -598,7 +598,11 @@ proxy_context_init_fencing(struct proxy_context *ctx)
+    if (!(proxy_renderer.flags & VIRGL_RENDERER_THREAD_SYNC))
+       return true;
+ 
++#ifdef _WIN32
++   ctx->sync_thread.fence_eventfd = create_event_fd();
++#else
+    ctx->sync_thread.fence_eventfd = create_eventfd(0);
++#endif
+    if (ctx->sync_thread.fence_eventfd < 0) {
+       proxy_log("failed to create fence eventfd");
+       return false;
 diff --git a/src/proxy/proxy_server.c b/src/proxy/proxy_server.c
-index c97d8cb..ecfb712 100644
+index c97d8cb..6be8aab 100644
 --- a/src/proxy/proxy_server.c
 +++ b/src/proxy/proxy_server.c
 @@ -6,6 +6,7 @@
@@ -291,12 +316,19 @@ index c97d8cb..ecfb712 100644
              goto done;
  
           struct render_context_op_create_resource_reply reply = {
-@@ -417,10 +490,9 @@ server_context_worker_thread(void *arg)
+@@ -416,11 +489,16 @@ server_context_worker_thread(void *arg)
+          mtx_unlock(&state->renderer_mutex);
  
           if (!ok || res_fd < 0) {
++            /* The client always reads the number of fds too. Without it, it
++             * waits forever, and the whole VM with it. */
++            const uint32_t no_fds = 0;
              reply.fd_type = VIRGL_RESOURCE_FD_INVALID;
 -            server_send_reply(w->socket_fd, &reply, sizeof(reply));
 +            server_send_reply(w, &reply, sizeof(reply));
++            server_send_reply(w, &no_fds, sizeof(no_fds));
++            proxy_log("server worker: no blob %llu of %llu bytes, flags %u",
++                      (unsigned long long)blob_id, (unsigned long long)blob_size, blob_flags);
           } else {
 -            server_send_reply_with_fds(w->socket_fd, &reply, sizeof(reply),
 -                                       &res_fd, 1);
@@ -304,7 +336,7 @@ index c97d8cb..ecfb712 100644
           }
           break;
        }
-@@ -434,7 +506,7 @@ server_context_worker_thread(void *arg)
+@@ -434,7 +512,7 @@ server_context_worker_thread(void *arg)
  
           int fds[1];
           int fd_count;
@@ -313,7 +345,7 @@ index c97d8cb..ecfb712 100644
                                     fds, 1, &fd_count))
              goto done;
  
-@@ -454,7 +526,7 @@ server_context_worker_thread(void *arg)
+@@ -454,7 +532,7 @@ server_context_worker_thread(void *arg)
           struct {
              uint32_t res_id;
           } destroy_body;
@@ -322,7 +354,7 @@ index c97d8cb..ecfb712 100644
              goto done;
  
           mtx_lock(&state->renderer_mutex);
-@@ -484,22 +556,50 @@ done:
+@@ -484,22 +562,50 @@ done:
     if (w->shmem_ptr)
        UnmapViewOfFile(w->shmem_ptr);
  
@@ -380,7 +412,7 @@ index c97d8cb..ecfb712 100644
  /*
   * Server main thread — handles client protocol messages.
   *
-@@ -560,12 +660,20 @@ server_main_thread(void *arg)
+@@ -560,12 +666,20 @@ server_main_thread(void *arg)
           w->socket_fd = socket_fds[0];
           w->shmem_fd = -1;
           w->fence_eventfd = -1;
@@ -402,7 +434,7 @@ index c97d8cb..ecfb712 100644
              free(w);
              struct render_client_op_create_context_reply reply = { .ok = false };
              server_send_reply_with_fds(state->socket_fd, &reply, sizeof(reply),
-@@ -593,17 +701,15 @@ server_main_thread(void *arg)
+@@ -593,17 +707,15 @@ server_main_thread(void *arg)
           mtx_lock(&state->workers_mutex);
           struct server_context_worker *w = server_find_worker(state, ctx_id);
           if (w)
@@ -424,7 +456,7 @@ index c97d8cb..ecfb712 100644
           break;
        }
  
-@@ -620,11 +726,7 @@ done:
+@@ -620,11 +732,7 @@ done:
     proxy_log("server thread: exiting");
  
     /* Clean up remaining workers */
@@ -1663,7 +1695,7 @@ index 8cddf84..ed4842b 100644
  vkr_context_init_image_dispatch(struct vkr_context *ctx);
  
 diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
-index ac4477b..24f5c70 100644
+index ac4477b..1c0d4bf 100644
 --- a/src/venus/vkr_physical_device.c
 +++ b/src/venus/vkr_physical_device.c
 @@ -4,6 +4,9 @@
@@ -1676,7 +1708,7 @@ index ac4477b..24f5c70 100644
  
  #include "venus-protocol/vn_protocol_renderer_device.h"
  
-@@ -254,6 +257,24 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
+@@ -254,6 +257,45 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
         physical_dev->EXT_external_memory_dma_buf)
        physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
  
@@ -1697,11 +1729,32 @@ index ac4477b..24f5c70 100644
 +          system_info.dwAllocationGranularity % host.minImportedHostPointerAlignment)
 +         physical_dev->host_external_memory_host = false;
 +   }
++   if (physical_dev->host_external_memory_host) {
++      /* What the guest maps is shared memory imported as a host pointer. The
++       * driver cannot do that for the card's own memory. Where there is other
++       * memory the host can reach, offer the card's as local only. Otherwise the
++       * allocation fails without the guest knowing.
++       */
++      VkPhysicalDeviceMemoryProperties *mem = &physical_dev->memory_properties;
++      const VkMemoryPropertyFlags reachable = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                                              VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++      bool other = false;
++      for (uint32_t i = 0; i < mem->memoryTypeCount; i++)
++         other |= (mem->memoryTypes[i].propertyFlags &
++                   (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) ==
++                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
++      for (uint32_t i = 0; other && i < mem->memoryTypeCount; i++) {
++         if (mem->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
++            mem->memoryTypes[i].propertyFlags &= ~reachable;
++      }
++   }
 +#endif
     physical_dev->udmabuf_dev_fd = -1;
     if (VKR_DEBUG(UDMABUF)) {
        if (physical_dev->EXT_external_memory_dma_buf)
-@@ -339,6 +360,8 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+@@ -339,6 +381,8 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
        else if (!strcmp(props->extensionName, "VK_KHR_external_semaphore_fd"))
           physical_dev->KHR_external_semaphore_fd = true;
  #ifdef _WIN32
@@ -1710,7 +1763,7 @@ index ac4477b..24f5c70 100644
        else if (!strcmp(props->extensionName, "VK_KHR_external_memory_win32"))
           physical_dev->host_external_memory_win32 = true;
        else if (!strcmp(props->extensionName, "VK_KHR_external_fence_win32"))
-@@ -578,9 +601,6 @@ vkr_dispatch_vkEnumeratePhysicalDevices(struct vn_dispatch_context *dispatch,
+@@ -578,9 +622,6 @@ vkr_dispatch_vkEnumeratePhysicalDevices(struct vn_dispatch_context *dispatch,
           continue;
        }
  
@@ -1720,7 +1773,7 @@ index ac4477b..24f5c70 100644
        physical_dev =
           vkr_object_alloc(sizeof(*physical_dev), VK_OBJECT_TYPE_PHYSICAL_DEVICE, id);
        if (!physical_dev) {
-@@ -828,6 +848,16 @@ vkr_dispatch_vkGetPhysicalDeviceFeatures2(
+@@ -828,6 +869,16 @@ vkr_dispatch_vkGetPhysicalDeviceFeatures2(
  
     vn_replace_vkGetPhysicalDeviceFeatures2_args_handle(args);
     vk->GetPhysicalDeviceFeatures2(args->physicalDevice, args->pFeatures);
@@ -1737,6 +1790,14 @@ index ac4477b..24f5c70 100644
  }
  
  static void
+@@ -876,6 +927,7 @@ vkr_dispatch_vkGetPhysicalDeviceMemoryProperties2(
+       vn_replace_vkGetPhysicalDeviceMemoryProperties2_args_handle(args);
+       vk->GetPhysicalDeviceMemoryProperties2(args->physicalDevice,
+                                              args->pMemoryProperties);
++      args->pMemoryProperties->memoryProperties = physical_dev->memory_properties;
+    }
+ }
+ 
 diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
 index 5cefd3f..09a0b0a 100644
 --- a/src/venus/vkr_physical_device.h
@@ -1763,6 +1824,69 @@ index e111881..b57bcd3 100644
  
     queue->base.id = id;
  
+diff --git a/src/virgl_util.c b/src/virgl_util.c
+index be2903f..5306f95 100644
+--- a/src/virgl_util.c
++++ b/src/virgl_util.c
+@@ -41,6 +41,7 @@
+ #include <unistd.h>
+ #endif
+ 
++#include "util/os_file.h"
+ #include "util/os_misc.h"
+ #include "util/u_pointer.h"
+ #include "util/u_string.h"
+@@ -120,11 +121,26 @@ int create_eventfd(unsigned int initval)
+ #endif
+ }
+ 
++#ifdef _WIN32
++/*
++ * The C runtime takes only handles that GetFileType() knows, so an event
++ * cannot be a real file descriptor. It goes in the table of handles.
++ */
++int create_event_fd(void)
++{
++   HANDLE event = CreateEventA(NULL, TRUE, FALSE, NULL);
++   int fd = os_wrap_win32_handle(event);
++   if (fd < 0 && event)
++      CloseHandle(event);
++   return fd;
++}
++#endif
++
+ int write_eventfd(int fd, uint64_t val)
+ {
+ #ifdef _WIN32
+    (void)val;
+-   HANDLE event = (HANDLE)_get_osfhandle(fd);
++   HANDLE event = os_get_win32_handle_from_fd(fd);
+    if (event == INVALID_HANDLE_VALUE)
+       return -1;
+    return SetEvent(event) ? 0 : -1;
+@@ -151,7 +167,7 @@ int write_eventfd(int fd, uint64_t val)
+ void flush_eventfd(int fd)
+ {
+ #ifdef _WIN32
+-   HANDLE event = (HANDLE)_get_osfhandle(fd);
++   HANDLE event = os_get_win32_handle_from_fd(fd);
+    if (event != INVALID_HANDLE_VALUE)
+       ResetEvent(event);
+ #else
+diff --git a/src/virgl_util.h b/src/virgl_util.h
+index a4fb7c7..7e7c27b 100644
+--- a/src/virgl_util.h
++++ b/src/virgl_util.h
+@@ -69,6 +69,9 @@ bool has_eventfd(void);
+ int create_eventfd(unsigned int initval);
+ int write_eventfd(int fd, uint64_t val);
+ void flush_eventfd(int fd);
++#ifdef _WIN32
++int create_event_fd(void);
++#endif
+ 
+ /*
+  * Returns true once WINQ_DIAG=1 (or any non-empty, non-"0" value) has been
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
 index d2f928e..f1a4949 100644
 --- a/src/virglrenderer.c

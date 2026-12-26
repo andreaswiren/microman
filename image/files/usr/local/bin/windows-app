@@ -1,0 +1,13 @@
+#!/bin/sh
+# Opens a Windows program or installer: windows-app setup.exe
+[ $# -gt 0 ] || { echo "windows-app FILE.exe | FILE.msi | FILE.bat | FILE.lnk"; exit 1; }
+file=$(realpath -- "$1") || exit 1
+shift
+export WINEDEBUG="${WINEDEBUG:--all}"
+if [ ! -d "${WINEPREFIX:-$HOME/.wine}" ]; then
+  notify-send -i wine "Windows apps" "Getting ready for the first time. This takes up to a minute." 2>/dev/null
+  # Without the questions about Mono and Gecko, which come from outside Debian.
+  WINEDLLOVERRIDES="mscoree,mshtml=" 3d wine wineboot --init
+fi
+cd "$(dirname -- "$file")" || exit 1
+exec 3d wine start /unix "$file" "$@"

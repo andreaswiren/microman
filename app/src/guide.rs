@@ -1,6 +1,6 @@
 //! What is left to do in a VM that was installed from an ISO file, and its DVDs.
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
@@ -23,6 +23,16 @@ pub fn agent_commands(os: &str) -> Option<&'static str> {
         "apk" => "apk add qemu-guest-agent\nrc-update add qemu-guest-agent\nrc-service qemu-guest-agent start",
         _ => return None,
     })
+}
+
+/// Installs apps in Windows. It asks about their terms by itself.
+pub fn winget(ids: &[&str]) -> String {
+    format!("winget install --exact {}", ids.join(" "))
+}
+
+/// An app's name with winget, if Windows can have it.
+fn winget_id(app: &crate::template::App) -> Option<String> {
+    crate::store::known(&app.id)?["winget"].as_str().map(str::to_owned)
 }
 
 const SHARE: &str = "sudo mkdir -p /mnt/shared\nsudo mount -t 9p -o trans=virtio,version=9p2000.L clxqtshare /mnt/shared";
@@ -140,6 +150,50 @@ impl Microman {
             }))
     }
 
+    fn windows_apps_card(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let m = &self.machines[i];
+        let all: Vec<_> = self.library.apps.iter().filter_map(|a| Some((a.name.clone(), winget_id(a)?))).collect();
+        let chips = all.iter().map(|(name, id)| {
+            let own = id.clone();
+            option(name, &t, self.windows_apps.contains(id)).on_click(cx.listener(move |this, _, _, cx| {
+                if this.windows_apps.contains(&own) { this.windows_apps.retain(|x| *x != own) } else { this.windows_apps.push(own.clone()) }
+                cx.notify();
+            }))
+        });
+        let chips: Vec<_> = chips.collect();
+        let ids: Vec<&str> = self.windows_apps.iter().map(String::as_str).collect();
+        let command = winget(&ids);
+        let (copied, name, keyboard) = (command.clone(), m.vm.name.clone(), m.saved.keyboard.clone());
+        let mut rows = vec![tall("package", "Pick apps", "Installed by Windows' own winget || Windows 11 and Windows Server 2025 have winget. It gets the apps from their makers and keeps them up to date with winget upgrade --all", &t, h_flex().flex_wrap().gap_2().children(chips))];
+        if !ids.is_empty() {
+            let buttons = h_flex()
+                .gap_2()
+                .child(Button::new("install-winget").label("Install").icon(icon("download")).small().primary().disabled(!m.has_agent()).tooltip(if m.has_agent() { "Opens winget in the VM" } else { "Needs the VM running, with its guest agent" }).accessibility_label("Install the apps in the VM").on_click(cx.listener({
+                    let (name, ids) = (name.clone(), self.windows_apps.clone());
+                    move |this, _, _, cx| this.ask_vm(&name, serde_json::json!({ "op": "install", "ids": ids }), cx)
+                })))
+                .child(Button::new("copy-winget").label("Copy").icon(icon("copy")).small().accessibility_label("Copy the winget command").on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                    window.push_notification("Copied", cx);
+                }))
+                .child(Button::new("type-winget").label("Type it in the VM").icon(icon("keyboard")).small().disabled(!m.running).on_click(cx.listener({
+                    let command = command.clone();
+                    move |this, _, window, cx| {
+                        let done = this.live(&name).map(|l| l.read(cx).type_text(&command, &keyboard));
+                        match done {
+                            Some(Ok(())) => window.push_notification("Typed. Press Enter in the VM.", cx),
+                            Some(Err(e)) => this.say(format!("Not typed: {e:#}"), cx),
+                            None => this.say("Start the VM first.", cx),
+                        }
+                    }
+                })));
+            let shown = div().w_full().p_3().rounded(t.radius).bg(t.background).font_family(t.mono_font_family.clone()).text_size(px(13.)).child(command);
+            rows.push(tall("terminal", "Install", "Sign in to Windows in the VM first || Install opens a window in the VM, where you answer what winget asks. It needs the guest agent. Without one, open Terminal in the VM and let the command be typed there: the VM's keyboard layout must be the one chosen for it here", &t, v_flex().gap_2().child(shown).child(buttons)));
+        }
+        card("Apps", &t, rows)
+    }
+
     /// The tab "After install".
     pub fn guide(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
@@ -193,15 +247,26 @@ impl Microman {
             .gap_6()
             .child(card("Guest agent", &t, vec![row(if agent.is_empty() { "circle-dashed" } else { "circle-check" }, "QEMU guest agent", found, &t)]))
             .child(card("What to do", &t, steps))
+            .when(windows, |d| d.child(self.windows_apps_card(i, cx)))
             .child(self.dvd_card(Some(i), locked, cx))
             .children(share)
-            .child(note("Some features need the ready-made Debian || Copy and paste, the file panel, terminals and app installs work only in the ready-made Debian. Updates come from the system itself.".into(), &t))
+            .child(note("Some features need the ready-made Debian || Copy and paste, the file panel and terminals work only in the ready-made Debian. Updates come from the system itself.".into(), &t))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::template::KINDS;
+
+    #[test]
+    fn apps_for_windows() {
+        let library = crate::template::Library::builtin().unwrap();
+        let id = |app: &str| super::winget_id(library.app(app).unwrap());
+        assert_eq!((id("godot").as_deref(), id("unity").as_deref(), id("windows-apps")), (Some("GodotEngine.GodotEngine"), Some("Unity.UnityHub"), None));
+        let all = super::winget(&["GodotEngine.GodotEngine", "Unity.UnityHub"]);
+        assert_eq!(all, "winget install --exact GodotEngine.GodotEngine Unity.UnityHub");
+        assert!(crate::typing::text(&all, "se").is_ok() && crate::typing::text(&all, "us").is_ok());
+    }
 
     #[test]
     fn every_linux_has_commands() {

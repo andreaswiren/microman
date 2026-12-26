@@ -1,0 +1,3 @@
+# Only matters with "3D for programs such as Blender" on. Without these, a
+# program that draws with Vulkan by itself gets no window or stops.
+export MESA_VK_WSI_DEBUG=sw VN_PERF=no_async_present

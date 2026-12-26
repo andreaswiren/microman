@@ -52,6 +52,8 @@ No system comes with it. At the first start Microman offers to download Alpine L
   encrypted store for passwords, keys and notes.
 - **Access for programs (MCP)**, off by default, with limits for each program.
 - **Templates** for systems, networks, apps and VMs.
+- **Fullscreen** with Ctrl+Alt+Enter, and 3D on the graphics card for Blender, Godot and others.
+- **Windows programs** in the Debian VMs with Wine, and app installs in Windows VMs with winget.
 
 ![Files of a server next to its terminal](docs/screenshots/readme-ssh.png)
 
@@ -66,8 +68,11 @@ No system comes with it. At the first start Microman offers to download Alpine L
   desktops on a real Windows server, and files over Windows file sharing.
 - Only the Limited network works. NAT, bridged and private networks can be prepared, but
   do nothing yet.
-- Video in a VM is decoded by the processor, and there is no Vulkan. Both were left out
-  because they would let a VM reach more of the PC.
+- Video in a VM is decoded by the processor. The PC's decoder was left out because a VM
+  would reach more of the PC through it.
+- 3D for programs such as Blender uses the PC's graphics card through Vulkan. It is off
+  until you turn it on for a VM, because it makes the wall around that VM thinner. Tested
+  on one NVIDIA card.
 - A VM is a strong wall, not a perfect one. Do not run software you know to be hostile.
 
 ## Security

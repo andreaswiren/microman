@@ -38,18 +38,21 @@ import termios
 import threading
 import time
 import urllib.request
+import zipfile
 
 PORT = "/dev/virtio-ports/dev.compactlxqt.control"
 STATE = "/var/lib/compact-lxqt/packages.json"
 # Apps from release pages: what to update them from, and which version is here.
 APPS = "/var/lib/compact-lxqt/apps.json"
 ARCHIVES = "/opt/compact-apps"
+MENU = "/usr/local/share/applications"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LANG": "C.UTF-8",
        "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}
 APT = ["apt-get", "-y", "-q", "-o", "DPkg::Lock::Timeout=900", "-o", "APT::Color=0", "-o", "Dpkg::Use-Pty=0"]
 inner_lock = threading.Lock()
 send_lock = threading.Lock()
 NAME = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
+NEED = re.compile(r"^[a-z0-9][a-z0-9+.-]*(:i386)?$")
 GITHUB = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 HTTPS = re.compile(r"^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/~-]*$")
 FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
@@ -437,8 +440,14 @@ class Request:
                     old = [p for p in d["packages"] if installed(p) and p not in keep]
                     if old:
                         self.run(APT + ["purge"] + old)
-                    if d.get("archive"):
+                    if commands(d):
                         remove_archive(d)
+                    remove_menu(d)
+                    others = {p for w in want.values() for p in w.get("needs", [])}
+                    old = [p for p in load(APPS).get(d["id"], {}).get("added", []) if p not in others]
+                    if old:
+                        # The autoremove below takes those nothing else uses.
+                        self.run(["apt-mark", "auto"] + old, check=False)
                     apps = load(APPS)
                     if apps.pop(d["id"], None):
                         save(APPS, apps)
@@ -475,9 +484,15 @@ class Request:
 # ---- package helpers
 
 def checked(d):
-    if not NAME.match(d["id"]) or not all(NAME.match(p) for p in d["packages"]) or not (d["packages"] or d.get("archive")):
+    if not NAME.match(d["id"]) or not all(NAME.match(p) for p in d["packages"]) or not (d["packages"] or commands(d)) or not all(NEED.match(p) for p in d.get("needs", [])):
         raise Failed("invalid catalog entry")
-    for name in [*d.get("archive", {}).values(), *d.get("defaults", {})]:
+    if not all(re.fullmatch(r"[A-Z_]+", k) and re.fullmatch(r"[A-Za-z0-9/._-]+", v) for k, v in d.get("env", {}).items()):
+        raise Failed(f"{d['id']}: invalid environment")
+    if not all(re.fullmatch(r"[a-z0-9+.-]+ [a-z0-9+./-]+ (boolean|string|select) [A-Za-z0-9._/-]+", a) for a in d.get("answers", [])):
+        raise Failed(f"{d['id']}: invalid answer")
+    if not all(re.fullmatch(r"[A-Za-z]+", k) and re.fullmatch(r"[^\n\r]+", v) for k, v in d.get("menu", {}).items()):
+        raise Failed(f"{d['id']}: invalid menu entry")
+    for name in [*commands(d), *d.get("defaults", {})]:
         if not NAME.match(name):
             raise Failed(f"{d['id']}: invalid file name")
     rel = d.get("release")
@@ -500,6 +515,11 @@ def checked(d):
             if not re.match(r"^[A-Za-z0-9 ./_-]+$", repo[k]):
                 raise Failed(f"{d['id']}: invalid {k}")
     return d
+
+
+def commands(d):
+    """What it adds to /usr/local/bin."""
+    return [*d.get("archive", {}).values(), *([d["appimage"]] if d.get("appimage") else [])]
 
 
 def installed(pkg):
@@ -575,7 +595,7 @@ def download(req, d, folder):
     """The newest release, checked."""
     version, url, (kind, want) = newest(d)
     req.say(f"downloading {url}")
-    path = os.path.join(folder, "download.deb" if d["packages"] else "download.tar")
+    path = os.path.join(folder, "download.deb" if d["packages"] else "download.AppImage" if d.get("appimage") else "download.tar")
     h = hashlib.new(kind)
     with urllib.request.urlopen(url, timeout=60) as r, open(path, "wb") as f:
         while part := r.read(1 << 20):
@@ -604,15 +624,29 @@ def download(req, d, folder):
 def install(req, d):
     for name, text in d.get("defaults", {}).items():
         write("/etc/default/" + name, text)
+    if d.get("answers"):
+        # What the package would ask, also when it is updated.
+        subprocess.run(["debconf-set-selections"], input="\n".join(d["answers"]) + "\n", text=True, env=ENV, check=True, capture_output=True)
     sources = set(os.listdir("/etc/apt/sources.list.d"))
     if d.get("repo"):
         add_repo(req, d)
         sources.add(os.path.basename(repo_files(d)["src"]))
+    needs = [p for p in d.get("needs", []) if not installed(p)]
+    if needs:
+        if any(p.endswith(":i386") for p in needs):
+            req.run(["dpkg", "--add-architecture", "i386"])
+        req.run(APT + ["update"])
+        req.run(APT + ["install"] + needs)
     if d.get("release"):
-        install_release(req, d)
+        install_release(req, d, needs)
     else:
         req.run(APT + ["update"])
         req.run(APT + ["install"] + d["packages"])
+        add_menu(d)
+        if needs:
+            apps = load(APPS)
+            apps[d["id"]] = {"added": needs}
+            save(APPS, apps)
     # A package that adds its own repository would widen what can be installed.
     for name in set(os.listdir("/etc/apt/sources.list.d")) - sources:
         os.remove("/etc/apt/sources.list.d/" + name)
@@ -624,7 +658,7 @@ def install(req, d):
             req.run(prefix + argv, {**ENV, "HOME": desktop().pw_dir} if as_user else ENV)
 
 
-def install_release(req, d):
+def install_release(req, d, added=()):
     os.makedirs("/var/cache/compact-lxqt", exist_ok=True)
     with tempfile.TemporaryDirectory(dir="/var/cache/compact-lxqt") as folder:
         version, path = download(req, d, folder)
@@ -639,23 +673,99 @@ def install_release(req, d):
             new = os.path.join(ARCHIVES, d["id"] + ".new")
             shutil.rmtree(new, ignore_errors=True)
             os.makedirs(new)
-            req.run(["tar", "-xf", path, "-C", new, "--no-same-owner", "--no-same-permissions"])
-            for file in d["archive"]:
+            files = d.get("archive")
+            if d.get("appimage"):
+                # Unpacked without running it, which it would do by itself.
+                files = {"AppRun": d["appimage"]}
+                req.run(["unsquashfs", "-q", "-n", "-no-xattrs", "-f", "-o", str(after_program(path)), "-d", new, path])
+                req.run(["chown", "-R", "root:root", new])
+                req.run(["chmod", "-R", "u=rwX,go=rX", new])
+            elif zipfile.is_zipfile(path):
+                with zipfile.ZipFile(path) as z:
+                    z.extractall(new)
+            else:
+                req.run(["tar", "-xf", path, "-C", new, "--no-same-owner", "--no-same-permissions"])
+            # A name with the version in it is given as a pattern.
+            files = {next((f for f in sorted(os.listdir(new)) if re.fullmatch(k, f)), k): v for k, v in files.items()}
+            for file in files:
                 if not os.path.isfile(os.path.join(new, file)):
                     raise Failed(f"{file} is not in the download")
                 os.chmod(os.path.join(new, file), 0o755)
             remove_archive(d)
             os.rename(new, new.removesuffix(".new"))
-            for file, command in d["archive"].items():
+            for file, command in files.items():
                 os.symlink(os.path.join(ARCHIVES, d["id"], file), "/usr/local/bin/" + command)
+    add_menu(d)
     apps = load(APPS)
-    apps[d["id"]] = {"version": version, "entry": d}
+    added = list(added) or apps.get(d["id"], {}).get("added", [])
+    apps[d["id"]] = {"version": version, "entry": d, "added": added}
     save(APPS, apps)
     req.say(f"{d['name']} {version} is installed")
 
 
+def after_program(path):
+    """An AppImage is a small program with a disk image right after it."""
+    with open(path, "rb") as f:
+        head = f.read(64)
+        if head[:6] != b"\x7fELF\x02\x01":
+            raise Failed("the download is not an AppImage for this processor")
+        start = struct.unpack_from("<Q", head, 40)[0] + struct.unpack_from("<H", head, 58)[0] * struct.unpack_from("<H", head, 60)[0]
+        f.seek(start)
+        if f.read(4) != b"hsqs":
+            raise Failed("the download is not an AppImage that can be unpacked")
+    return start
+
+
+def add_menu(d):
+    """Its place in the menu, where it has none or needs the 3D command."""
+    remove_menu(d)
+    entries = []
+    if d.get("appimage"):
+        root = os.path.join(ARCHIVES, d["id"])
+        entries = [os.path.join(root, f) for f in sorted(os.listdir(root)) if f.endswith(".desktop")][:1]
+    elif d.get("3d") and d["packages"]:
+        out = subprocess.run(["dpkg", "-L", *d["packages"]], env=ENV, capture_output=True, text=True).stdout
+        entries = [f for f in out.splitlines() if re.fullmatch(r"/usr/share/applications/[^/]+\.desktop", f)]
+    if d.get("menu"):
+        text = "[Desktop Entry]\nType=Application\n" + "".join(f"{k}={v}\n" for k, v in d["menu"].items())
+        own = os.path.join(ARCHIVES, d["id"], "menu.desktop")
+        write(own, text)
+        entries = [own]
+    front = "".join(f"{k}={v} " for k, v in d.get("env", {}).items())
+    front = ("env " + front if front else "") + ("3d " if d.get("3d") else "")
+    for entry in entries:
+        with open(entry, encoding="utf-8") as f:
+            text = f.read()
+        name = os.path.basename(entry)
+        if d.get("menu"):
+            name = d["id"] + ".desktop"
+        if d.get("appimage"):
+            name = d["id"] + ".desktop"
+            text = re.sub(r"(?m)^(Exec=)\S+", lambda m: m[1] + front + d["appimage"], text)
+            text = re.sub(r"(?m)^TryExec=.*\n?", "", text)
+            icon = os.path.join(root, ".DirIcon")
+            if os.path.exists(icon):
+                shutil.copyfile(icon, os.path.join(root, "icon.png"))
+                text = re.sub(r"(?m)^Icon=.*", lambda _: f"Icon={root}/icon.png", text)
+        else:
+            text = re.sub(r"(?m)^Exec=", "Exec=" + front, text)
+        write(os.path.join(MENU, name), text.rstrip("\n") + f"\nX-Microman-App={d['id']}\n")
+    if entries:
+        subprocess.run(["update-desktop-database", "-q", MENU], env=ENV, capture_output=True)
+
+
+def remove_menu(d):
+    for name in os.listdir(MENU) if os.path.isdir(MENU) else []:
+        path = os.path.join(MENU, name)
+        if name.endswith(".desktop") and os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                ours = f"\nX-Microman-App={d['id']}\n" in f.read()
+            if ours:
+                os.remove(path)
+
+
 def remove_archive(d):
-    for command in d["archive"].values():
+    for command in commands(d):
         link = "/usr/local/bin/" + command
         if os.path.islink(link):
             os.remove(link)
@@ -665,6 +775,8 @@ def remove_archive(d):
 def update_apps(req):
     errors = {}
     for i, app in load(APPS).items():
+        if "entry" not in app:
+            continue  # Debian's updates take care of it.
         try:
             d = checked(app["entry"])
             version = newest(d)[0]

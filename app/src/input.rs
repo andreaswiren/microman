@@ -26,6 +26,7 @@ use crate::screen::{Pointer, Screen};
 
 const CTRL: u32 = 0x1d;
 const ALT: u32 = 0x38;
+const ENTER: u32 = 0x1c;
 
 /// Which keys the VM believes are down.
 #[derive(Default)]
@@ -44,6 +45,8 @@ enum Act {
     Send(u32, bool),
     /// Ctrl+Alt was pressed and let go: the keyboard goes back to Windows.
     Leave,
+    /// Ctrl+Alt+Enter: into fullscreen or out of it.
+    Full,
 }
 
 /// The engine's number for a key: its scan code, plus 0x80 for extended keys.
@@ -64,6 +67,9 @@ fn code(vk: u16, scan: u32, extended: bool) -> Option<u32> {
 impl Keys {
     fn press(&mut self, code: Option<u32>, down: bool) -> Act {
         let Some(code) = code else { return Act::Drop };
+        if down && code == ENTER && self.down.len() == 2 && self.down.iter().all(|&k| k == CTRL || k == ALT) {
+            return Act::Full;
+        }
         if down {
             self.leaving = (code == CTRL || code == ALT) && self.down.iter().all(|&k| k == CTRL || k == ALT);
             if !self.down.contains(&code) {
@@ -96,6 +102,13 @@ static CHANGES: Mutex<Option<futures::channel::mpsc::UnboundedSender<()>>> = Mut
 
 pub fn tell(who: futures::channel::mpsc::UnboundedSender<()>) {
     *CHANGES.lock().unwrap() = Some(who);
+}
+
+/// Hears Ctrl+Alt+Enter pressed in a VM.
+static FULL: Mutex<Option<futures::channel::mpsc::UnboundedSender<()>>> = Mutex::new(None);
+
+pub fn tell_full(who: futures::channel::mpsc::UnboundedSender<()>) {
+    *FULL.lock().unwrap() = Some(who);
 }
 
 fn changed() {
@@ -182,6 +195,14 @@ unsafe extern "system" fn on_key(what: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         match act {
             Act::Pass => {}
             Act::Leave => release(),
+            Act::Full => {
+                // The window it moves to takes the keyboard again.
+                release();
+                if let Some(who) = &*FULL.lock().unwrap() {
+                    let _ = who.unbounded_send(());
+                }
+                return 1;
+            }
             Act::Send(..) | Act::Drop => return 1,
         }
     }
@@ -318,6 +339,18 @@ mod tests {
         assert_eq!(keys.press(code(VK_LCONTROL, 0x21d, false), false), Act::Drop);
         assert_eq!(keys.press(Some(0xb8), false), Act::Send(0xb8, false));
         assert!(keys.down.is_empty());
+    }
+
+    #[test]
+    fn ctrl_alt_enter_is_fullscreen() {
+        let mut keys = Keys::default();
+        assert_eq!(keys.press(Some(ENTER), true), Act::Send(ENTER, true));
+        keys.press(Some(ENTER), false);
+        keys.press(Some(CTRL), true);
+        assert_eq!(keys.press(Some(ENTER), true), Act::Send(ENTER, true));
+        keys.press(Some(ENTER), false);
+        keys.press(Some(ALT), true);
+        assert_eq!(keys.press(Some(ENTER), true), Act::Full);
     }
 
     #[test]

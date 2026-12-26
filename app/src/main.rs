@@ -151,6 +151,8 @@ struct Microman {
     seconds: u64,
     /// The apps ticked for a VM and not applied yet.
     chosen_apps: Option<(String, Vec<String>)>,
+    /// Picked on the page "After install" of a Windows VM.
+    windows_apps: Vec<String>,
     draft: Vm,
     /// The name typed for the new VM.
     name: Entity<InputState>,
@@ -268,6 +270,12 @@ impl Microman {
         _changes.extend(follow);
         let (search, follow_search) = Self::search_box(window, cx);
         follow_search.detach();
+        _changes.push(cx.observe_keystrokes(|this, e, window, cx| {
+            let m = &e.keystroke.modifiers;
+            if e.keystroke.key == "enter" && m.control && m.alt && !m.shift && !m.platform {
+                this.fullscreen_here(false, window, cx);
+            }
+        }));
         let (apps, follow) = apps::Apps::new(window, cx);
         _changes.push(follow);
         let (sizes, follow) = sizes::Form::new(window, cx);
@@ -313,6 +321,7 @@ impl Microman {
             making: false,
             seconds: 0,
             chosen_apps: None,
+            windows_apps: vec![],
             draft: Vm::default(),
             name,
             setup_step: 0,
@@ -605,6 +614,7 @@ impl Microman {
                     .disabled(!running),
             );
             let menu = menu
+                .item(item("Fullscreen", "fullscreen", |this, vm, window, cx| this.fullscreen(&vm.name, false, window, cx)).disabled(!running))
                 .item(item("Terminal", "square-terminal", |this, vm, _, cx| this.open_vm_terminal(&vm.name, cx)).disabled(vm.is_iso()))
                 .item(item("Update", "refresh-cw", |this, vm, _, cx| this.ask_vm(&vm.name, json!({ "op": "update" }), cx)).disabled(!ready))
                 .item(PopupMenuItem::separator())
@@ -917,6 +927,10 @@ impl Microman {
                 .when(!iso, |d| d.child(Button::new("update").label("Update").icon(icon("refresh-cw")).disabled(!ready).on_click(cx.listener(move |this, _, _, cx| {
                     let name = this.machines[i].vm.name.clone();
                     this.ask_vm(&name, json!({ "op": "update" }), cx);
+                }))))
+                .when(running, |d| d.child(Button::new("fullscreen").label("Fullscreen").icon(icon("fullscreen")).tooltip("Ctrl+Alt+Enter").on_click(cx.listener(move |this, _, window, cx| {
+                    let name = this.machines[i].vm.name.clone();
+                    this.fullscreen(&name, false, window, cx);
                 }))))
                 .child(
                     Button::new("power")

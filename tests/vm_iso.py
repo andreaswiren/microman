@@ -7,7 +7,7 @@
 
 The system says what it finds on its serial port, which is in logs/console.log.
 """
-import glob, re, sys, time
+import base64, glob, re, sys, time
 import runner
 from runner import *
 
@@ -159,6 +159,31 @@ def run(fast, secure=False):
         while not v.status.get("agent") and time.time() < end:
             time.sleep(.3)
         check("the guest agent is found", v.status.get("agent") == "Toy Linux 1", v.status)
+        # Commands through the guest agent.
+        v.run("id -u; echo åäö; exit 7")
+        check("a command runs through the agent, with its exit code", v.run("echo åäö; echo wrong >&2; exit 7") == "åäö\nwrong" and v.code == 7, v.code)
+        check("much output arrives whole", len(v.run("head -c 3000000 /dev/zero | tr '\\0' x")) == 3000000)
+        began = time.time()
+        v.ask("exec", cmd="sleep 60", seconds=2)
+        check("a command that takes too long is stopped", time.time() - began < 6 and v.run("ps | grep -c '[s]leep 60'") == "0", time.time() - began)
+        # A stand-in for Windows, which keeps what it was asked to run.
+        v.run("printf '#!/bin/sh\\nwhile [ $# -gt 1 ]; do shift; done; echo $1 > /tmp/asked; exit $(cat /tmp/code)\\n' > /bin/powershell.exe; chmod 755 /bin/powershell.exe; echo 0 > /tmp/code")
+        was = v.saved()
+        v.write({**was, "vm": {**was["vm"], "os": "windows"}})
+        v.ask("install", ids=["GodotEngine.GodotEngine", "Unity.UnityHub"])
+        try:
+            v.ask("install", ids=["x & calc"]), check("only names of apps are installed", False)
+        except RuntimeError as e:
+            check("only names of apps are installed", "not names" in str(e), e)
+        v.write(was)
+        asked = base64.b64decode(v.run("cat /tmp/asked; echo 1 > /tmp/code")).decode("utf-16-le")
+        check("Windows is asked to install the apps", "winget install --exact GodotEngine.GodotEngine Unity.UnityHub'" in asked and "LogonType Interactive" in asked, asked)
+        v.write({**was, "vm": {**was["vm"], "os": "windows"}})
+        try:
+            v.ask("install", ids=["Unity.UnityHub"]), check("a failure is told", False)
+        except RuntimeError as e:
+            check("a failure is told", "Not installed" in str(e), e)
+        v.write(was)
         # Other DVDs while it runs.
         s, at = v.saved(), log()
         s["vm"]["dvd"], s["vm"]["dvd2"] = "", ISO

@@ -89,6 +89,8 @@ pub struct Saved {
     pub microphone: bool,
     /// Draw without the graphics card.
     pub plain_graphics: bool,
+    /// 3D for programs such as Blender: the VM may use the PC's Vulkan driver.
+    pub vulkan: bool,
     pub dns: Vec<IpAddr>,
     /// The apps the VM last said it has. None: not asked yet.
     pub synced: Option<Vec<String>>,
@@ -119,6 +121,7 @@ impl Default for Saved {
             share: Share::default(),
             microphone: false,
             plain_graphics: false,
+            vulkan: false,
             dns: usual_dns(),
             synced: None,
             entries: vec![],
@@ -259,7 +262,12 @@ pub fn entry(app: &crate::template::App) -> Option<Value> {
 /// is nothing for its package manager.
 pub fn entries(library: &Library) -> Vec<Value> {
     let all = library.apps.iter().filter_map(entry);
-    all.filter(|e| e["packages"].as_array().is_some_and(|p| !p.is_empty()) || e.get("archive").is_some()).collect()
+    all.filter(|e| e["packages"].as_array().is_some_and(|p| !p.is_empty()) || unpacked(e)).collect()
+}
+
+/// It comes as an archive or an AppImage, not as a Debian package.
+pub fn unpacked(entry: &Value) -> bool {
+    entry.get("archive").or(entry.get("appimage")).is_some()
 }
 
 /// What a VM of its own runs after its apps were installed.

@@ -249,6 +249,10 @@ impl Microman {
                 switch("mic", "The VM may use the microphone", "Sound from the VM is always played", s.microphone, |s, on| s.microphone = on),
                 row("keyboard", "First keyboard layout", "Alt+Shift switches || Both are there. Alt+Shift switches between them", &t).children(keys),
                 switch("monitor", "Draw without the graphics card", "Slower. Try it if the picture is wrong", s.plain_graphics, |s, on| s.plain_graphics = on),
+                switch("box", "3D for programs such as Blender", "On your PC's graphics card. The VM is less separate || Programs that draw in 3D use your PC's graphics card. The VM then reaches much more of its driver, so leave this off in VMs that must be safe.", s.vulkan && !s.plain_graphics, |s, on| {
+                    s.vulkan = on;
+                    s.plain_graphics &= !on;
+                }),
             ]))
             .when(m.running, |d| d.child(note("Some changes count from the next start || The shared folder, microphone and graphics change the next time the VM is started. The rest changes at once.".into(), &t)))
     }

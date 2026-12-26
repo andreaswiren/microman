@@ -204,7 +204,7 @@ impl Own {
 
     /// It comes as an archive that is unpacked, which has no packages.
     fn archive(&self) -> bool {
-        store::known(&self.id).is_some_and(|e| e.get("archive").is_some())
+        store::known(&self.id).is_some_and(|e| store::unpacked(&e))
     }
 
     pub fn of(app: &Known) -> Self {
@@ -596,6 +596,9 @@ impl Microman {
                 d.child(card("Options", &t, fields).child(note("For new VMs, until the app closes || Used for new VMs, until the app is closed. A template can set them for each VM.".into(), &t).pl_1()))
             })
             .child(card("Install, as root in the VM", &t, vec![Self::commands_box(steps(app, &values), "Nothing to install.", &t)]))
+            .children(entry["winget"].as_str().map(|id| {
+                card("In a Windows VM", &t, vec![row("app-window", "With winget, which Windows 11 has", "Pick it on the VM's page After install", &t).child(value(crate::guide::winget(&[id]), &t).font_family(t.mono_font_family.clone()).text_xs())])
+            }))
             .child(card(who, &t, vec![Self::commands_box(after, "None.", &t)]).child(note("Run once, after everything || These run once, after everything is installed.".into(), &t).pl_1()));
         page(app.name.clone(), actions, body, &t)
     }

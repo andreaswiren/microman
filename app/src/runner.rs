@@ -767,6 +767,18 @@ impl Runner {
                     self.sync()?;
                 }
             }
+            "exec" if Saved::load(&self.folder)?.vm.is_iso() => {
+                let windows = Saved::load(&self.folder)?.vm.os == "windows";
+                let limit = Duration::from_secs(m["seconds"].as_u64().unwrap_or(60).clamp(1, 615));
+                let (text, code) = self.agent.run(windows, m["cmd"].as_str().unwrap_or_default(), limit)?;
+                out(&text);
+                return Ok(code.into());
+            }
+            "install" => {
+                let ids: Vec<&str> = m["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                self.agent.install(&ids)?;
+                self.tell(json!({ "notice": "Installing. See the window in the VM" }));
+            }
             "exec" => {
                 let guest = self.live.lock().unwrap().guest.clone();
                 let user = if m["root"] == true { "root" } else { USER };

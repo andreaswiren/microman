@@ -14,7 +14,7 @@ The page **Hardware** has them. Windows 11 needs all three, and the guided setup
 
 {app} checks its own part, with UEFI, Secure Boot and the TPM, with a small test system. **Windows 11** and Windows Server have not been installed for real yet. Other systems may lack drivers for the disk or network during installation.
 
-Systems that need Vulkan or the PC's video decoder do not get them.
+Systems that need the PC's video decoder do not get it.
 
 ## Addresses of ISO files
 
@@ -27,3 +27,12 @@ The addresses are not fixed. Click the pencil on a source to change it, or **Add
 ## DVD and boot order
 
 The page **Hardware** of such a VM chooses the ISO file in its DVD drive and what it starts from first. You can take the DVD out while the VM runs.
+
+## Apps in a Windows VM
+
+On **After install**, pick apps such as Godot, Unity Hub or Blender and click **Install**. A window opens in the VM, where Windows' own **winget** installs them and asks about their terms.
+
+- The VM needs the guest agent, and you must be signed in to Windows in it.
+- Without the agent, open Terminal in the VM and click **Type it in the VM**.
+- Windows 11 and Windows Server 2025 have winget. Windows Server 2022 does not.
+- Unity Hub installs the Unity Engine, after you sign in to Unity in it.

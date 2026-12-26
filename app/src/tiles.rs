@@ -134,16 +134,64 @@ impl Microman {
 
     /// Opens the VM's screen in its own window, or brings that window forward.
     pub fn pop_out(&mut self, name: String, cx: &mut Context<Self>) {
+        self.open_window(name, None, false, cx);
+    }
+
+    /// Into fullscreen, or back to where it was. `window` is where it was asked for.
+    pub fn fullscreen(&mut self, name: &str, keyboard: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.is_popped(name) {
+            self.with_window(name, cx, move |out, window, cx| out.toggle(keyboard, window, cx));
+        } else if self.with_screen().iter().any(|n| n == name) && !self.locked(name) {
+            self.open_window(name.to_owned(), window.display(cx), keyboard, cx);
+        }
+    }
+
+    /// Later, as that window may be the one in use now.
+    fn with_window(&self, name: &str, cx: &mut Context<Self>, f: impl FnOnce(&mut PopOut, &mut Window, &mut Context<PopOut>) + 'static) {
+        let Some((_, window)) = self.tiles.popped.iter().find(|(n, _)| n == name).cloned() else { return };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |view, window, cx| {
+                let out = view.downcast::<Root>().ok().and_then(|root| root.read(cx).view().clone().downcast::<PopOut>().ok());
+                if let Some(out) = out {
+                    out.update(cx, |out, cx| f(out, window, cx));
+                }
+            });
+        });
+    }
+
+    /// Ctrl+Alt+Enter: the VM that this window shows.
+    pub fn fullscreen_here(&mut self, keyboard: bool, window: &Window, cx: &mut Context<Self>) {
+        let here = window.window_handle();
+        let shown = self.tiles.popped.iter().find(|(_, w)| *w == here).map(|(n, _)| n.clone());
+        let name = shown.or_else(|| match self.page {
+            Page::Vm(i) => self.machines.get(i).map(|m| m.vm.name.clone()),
+            Page::Workspace => {
+                let names = self.tiled();
+                self.tiles.active.clone().filter(|a| names.contains(a)).or_else(|| names.first().cloned())
+            }
+            _ => None,
+        });
+        if let Some(name) = name {
+            self.fullscreen(&name, keyboard, window, cx);
+        }
+    }
+
+    /// On `full`, the whole of that display, and back into this window afterwards.
+    fn open_window(&mut self, name: String, full: Option<std::rc::Rc<dyn PlatformDisplay>>, keyboard: bool, cx: &mut Context<Self>) {
         if let Some((_, window)) = self.tiles.popped.iter().find(|(n, _)| *n == name) {
             let _ = window.update(cx, |_, window, _| window.activate_window());
             return;
         }
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(640.)), cx)),
+            window_bounds: Some(match &full {
+                Some(display) => WindowBounds::centered(Some(display.id()), size(px(960.), px(640.)), cx),
+                None => WindowBounds::centered(None, size(px(960.), px(640.)), cx),
+            }),
+            display_id: full.as_ref().map(|d| d.id()),
             window_min_size: Some(size(px(480.), px(320.))),
             ..TitleBar::window_options()
         };
-        let (app, vm, title) = (cx.entity(), name.clone(), self.title(&name));
+        let (app, vm, title, borrowed) = (cx.entity(), name.clone(), self.title(&name), full.is_some());
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title(&format!("{title} - {}", crate::brand::NAME));
             // Closing the window puts the screen back; the VM keeps running.
@@ -159,7 +207,19 @@ impl Microman {
                 });
                 true
             });
-            cx.new(|cx| PopOut { name: vm, _changes: cx.observe(&app, |_, _, cx| cx.notify()), app })
+            if borrowed {
+                window.toggle_fullscreen();
+            }
+            window.activate_window();
+            cx.new(|cx| PopOut {
+                name: vm,
+                _changes: cx.observe(&app, |_, _, cx| cx.notify()),
+                _active: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+                app,
+                borrowed,
+                keyboard,
+                open: borrowed,
+            })
         });
         cx.spawn(async move |this, cx| {
             let Ok((window, _)) = opened.await else { return };
@@ -212,7 +272,7 @@ impl Microman {
         let zoom = self.zoom(name);
         let title = SharedString::from(self.title(name));
         let named = || name.to_owned();
-        let (click, dropped, out, hide, fill) = (named(), named(), named(), named(), named());
+        let (click, dropped, out, hide, fill, screen) = (named(), named(), named(), named(), named(), named());
         let (less, fit, more) = (named(), named(), named());
         let locked = self.locked(name);
         let live = self.live(name).filter(|_| !locked).cloned();
@@ -295,6 +355,10 @@ impl Microman {
                     this.tiles.active = Some(fill.clone());
                     cx.notify();
                 })),
+            )
+            .child(
+                tool(format!("screen-{name}"), "fullscreen", "Fullscreen (Ctrl+Alt+Enter)", format!("Fullscreen {title}"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.fullscreen(&screen, false, window, cx))),
             )
             .child(
                 tool(
@@ -417,7 +481,87 @@ impl Microman {
 struct PopOut {
     name: String,
     app: Entity<Microman>,
+    /// It was opened for fullscreen only, and closes after it.
+    borrowed: bool,
+    /// The VM gets the keyboard once the window is in front.
+    keyboard: bool,
+    /// The tab at the top in fullscreen is unfolded.
+    open: bool,
     _changes: Subscription,
+    _active: Subscription,
+}
+
+impl PopOut {
+    /// Into fullscreen, or out of it.
+    fn toggle(&mut self, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_fullscreen() && self.borrowed {
+            return self.put_back(window, cx);
+        }
+        window.toggle_fullscreen();
+        (self.keyboard, self.open) = (keyboard, true);
+        cx.notify();
+    }
+
+    fn put_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, borrowed) = (self.name.clone(), self.borrowed);
+        self.app.update(cx, |this, cx| {
+            this.tiles.popped.retain(|(n, _)| *n != name);
+            this.tiles.hidden.retain(|n| *n != name);
+            if !borrowed {
+                this.go(Page::Workspace, cx);
+            }
+            cx.notify();
+        });
+        window.remove_window();
+    }
+
+    /// The small tab at the top in fullscreen. It unfolds under the pointer.
+    fn tab(&self, title: String, live: Option<Entity<Live>>, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme().clone();
+        let bar = h_flex()
+            .id("full-tab")
+            .occlude()
+            .bg(t.sidebar)
+            .text_color(t.foreground)
+            .border_1()
+            .border_t_0()
+            .border_color(t.border)
+            .rounded_b(px(8.))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if *over && !this.open {
+                    this.open = true;
+                    cx.notify();
+                }
+            }));
+        let bar = if self.open {
+            bar.h(px(40.))
+                .px_3()
+                .gap_2()
+                .shadow_lg()
+                .child(div().max_w(px(260.)).truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(SEND.iter().take(3).map(|(key, codes)| {
+                    let live = live.clone();
+                    Button::new(*key).label(*key).ghost().small().tooltip("Send to the VM").on_click(move |_, _, cx| {
+                        if let Some(live) = &live {
+                            live.read(cx).send_keys(codes);
+                        }
+                    })
+                }))
+                .child(tool("full-minimize".into(), "minus", "Minimize", "Minimize fullscreen".into()).on_click(|_, window, _| window.minimize_window()))
+                .child(
+                    Button::new("full-leave")
+                        .label("Leave fullscreen")
+                        .icon(icon("shrink"))
+                        .primary()
+                        .small()
+                        .tooltip("Ctrl+Alt+Enter")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle(false, window, cx))),
+                )
+        } else {
+            bar.w(px(72.)).h(px(12.)).justify_center().opacity(0.75).child(icon("chevron-down").size_3()).children(crate::seen("Fullscreen tab".to_owned()))
+        };
+        h_flex().absolute().top_0().left_0().w_full().justify_center().child(bar)
+    }
 }
 
 impl Render for PopOut {
@@ -430,31 +574,56 @@ impl Render for PopOut {
         if running.is_none() {
             window.remove_window(); // The VM was deleted, or the connection ended.
         }
-        let (app, name) = (self.app.clone(), self.name.clone());
+        let live = self.app.read(cx).live(&self.name).cloned();
+        if self.keyboard && window.is_window_active() {
+            self.keyboard = false;
+            if let Some(live) = &live {
+                live.update(cx, |live, cx| live.take_keyboard(window, cx));
+            }
+        }
+        let full = window.is_fullscreen();
         v_flex()
             .size_full()
+            .relative()
             .bg(t.sidebar)
             .text_color(t.foreground)
+            .when(!full, |d| {
+                d.child(
+                    TitleBar::new().child(
+                        h_flex()
+                            .gap_3()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                            .child(Button::new("return").label("Put back").small().on_click(cx.listener(|this, _, window, cx| this.put_back(window, cx))))
+                            .child(
+                                Button::new("fullscreen")
+                                    .label("Fullscreen")
+                                    .icon(icon("fullscreen"))
+                                    .small()
+                                    .tooltip("Ctrl+Alt+Enter")
+                                    .on_click(cx.listener(|this, _, window, cx| this.toggle(false, window, cx))),
+                            ),
+                    ),
+                )
+            })
             .child(
-                TitleBar::new().child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(Button::new("return").label("Put back").small().on_click(move |_, window, cx| {
-                            app.update(cx, |this, cx| {
-                                this.tiles.popped.retain(|(n, _)| *n != name);
-                                this.tiles.hidden.retain(|n| *n != name);
-                                this.go(Page::Workspace, cx);
-                            });
-                            window.remove_window();
-                        })),
-                ),
+                div()
+                    .id("screen")
+                    .flex_1()
+                    .min_h_0()
+                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                        // Folded once the pointer has left the tab.
+                        if this.open && e.position.y > px(56.) {
+                            this.open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(if running == Some(true) {
+                        screen
+                    } else {
+                        v_flex().size_full().items_center().justify_center().child(note("Shut down".into(), &t))
+                    }),
             )
-            .child(div().flex_1().min_h_0().child(if running == Some(true) {
-                screen
-            } else {
-                v_flex().size_full().items_center().justify_center().child(note("Shut down".into(), &t))
-            }))
+            .when(full, |d| d.child(self.tab(title, live, cx)))
     }
 }
 

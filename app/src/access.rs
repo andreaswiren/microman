@@ -127,10 +127,16 @@ impl Microman {
         cx.notify();
     }
 
-    fn program_asks(&mut self, q: Question, cx: &mut Context<Self>) {
+    fn program_asks(&mut self, mut q: Question, cx: &mut Context<Self>) {
         let Some(pass) = self.settings.passes.iter().find(|p| p.hash == q.hash && p.valid()).cloned() else {
             return drop(q.reply.send(Err(Refusal::Unknown)));
         };
+        if let Some(w) = q.wants.as_mut().filter(|w| w.tool == "run_command")
+            && !w.detail.starts_with(mcp::AS_ADMIN)
+            && self.machine(&w.vm).is_some_and(|m| m.vm.is_iso())
+        {
+            w.detail.insert_str(0, mcp::AS_ADMIN);
+        }
         let Some(wants) = &q.wants else {
             let vms = pass.vms.iter().map(|vm| self.vm_for_programs(vm)).collect();
             return drop(q.reply.send(Ok(Grant { rights: pass.rights, vms, target: None })));
@@ -153,7 +159,7 @@ impl Microman {
         match self.machine(name) {
             None => json!({ "name": name, "state": "Deleted" }),
             Some(_) if self.locked(name) => json!({ "name": name, "state": "Locked. The user must unlock it" }),
-            Some(m) => json!({ "name": name, "state": m.state(), "system": m.vm.system, "commands_and_files": m.ready(), "keyboard": m.saved.keyboard }),
+            Some(m) => json!({ "name": name, "state": m.state(), "system": m.vm.system, "commands": m.ready() || m.has_agent(), "shell": if m.vm.os == "windows" { "powershell" } else { "sh" }, "files": m.ready(), "keyboard": m.saved.keyboard }),
         }
     }
 
@@ -205,6 +211,7 @@ impl Microman {
             _ => self.machine(&name).map(|m| Target {
                 screen: self.live(&name).and_then(|l| l.read(cx).screen()),
                 socket: m.ready().then(|| store::run_folder(&self.place(&m.vm)).join("vm.sock")),
+                agent: m.has_agent().then(|| (store::run_folder(&self.place(&m.vm)).join("vm.sock"), m.vm.os == "windows")),
                 keyboard: m.saved.keyboard.clone(),
             }),
         };

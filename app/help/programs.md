@@ -19,6 +19,6 @@ Make one credential for each program. You can pause or delete one without touchi
 
 ## Before you allow much
 
-- **Run commands** gives full control of the VM, because its user can become administrator.
+- **Run commands** gives full control of the VM, because its user can become administrator. In a VM installed from an ISO file they go through the guest agent and always run as administrator. In Windows they are PowerShell.
 - What a VM shows can mislead an AI assistant into doing something else. Use a VM without secrets.
 - The page lists what programs asked for. The log has commands and file names, but only the length of typed text.

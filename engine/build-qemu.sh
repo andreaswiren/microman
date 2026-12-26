@@ -1,11 +1,12 @@
 # Builds the graphics library and the engine: build-qemu.sh SOURCE_FOLDER
 #
 # Only what Microman uses is built in: no window of its own, no VNC, no USB from
-# the PC, no network that reaches the PC's own network.
+# the PC, no network that reaches the PC's own network. Vulkan (venus) is built in, but
+# a VM only gets it with "3D for programs such as Blender" on.
 set -e
 cd "$(cygpath -u "$(cd "$1" && pwd -W)")"; export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1777269494
 if [ ! -f /ucrt64/lib/pkgconfig/virglrenderer.pc ]; then
-  meson setup virgl-build virglrenderer --buildtype=release --prefix=/ucrt64 -Dvenus=false -Dvideo=false -Dtests=false
+  meson setup virgl-build virglrenderer --buildtype=release --prefix=/ucrt64 -Dvenus=true -Dvideo=false -Dtests=false
   ninja -C virgl-build -j 16; meson install -C virgl-build
 fi
 mkdir -p qemu-build; cd qemu-build

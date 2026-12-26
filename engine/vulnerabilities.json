@@ -23,7 +23,7 @@
  {"id": "CVE-2026-148665", "part": "qemu", "state": "not_affected", "justification": "code_not_reachable", "why": "It needs a PCIe root port or bridge above the device. Microman gives a VM none: every device sits directly on the root bus (app/src/engine.rs)"},
  {"id": "CVE-2026-157256", "part": "qemu", "state": "not_affected", "justification": "code_not_reachable", "why": "It needs a PCIe root port or bridge above the device. Microman gives a VM none: every device sits directly on the root bus (app/src/engine.rs)"},
  {"id": "CVE-2026-144214", "part": "qemu", "state": "not_affected", "justification": "code_not_reachable", "why": "The e1000 network card. A VM has virtio-net or e1000e, and no PCIe root port"},
- {"id": "CVE-2026-130505", "part": "virglrenderer", "state": "not_affected", "justification": "code_not_present", "why": "In Vulkan (Venus), which is not built. The commands are also closed off in the patched source"},
+ {"id": "CVE-2026-130505", "part": "virglrenderer", "state": "fixed", "justification": "", "why": "Fixed here in src/venus: the commands it is about are closed off, as upstream does. A VM reaches Vulkan (Venus) only when its 3D switch is on, which it is not by default"},
  {"id": "CVE-2026-130506", "part": "virglrenderer", "state": "fixed", "justification": "", "why": "Fixed here in src/vrend/vrend_shader.c: there is a check that there is room. Upstream has no fix yet"},
  {"id": "CVE-2026-130507", "part": "virglrenderer", "state": "not_affected", "justification": "code_not_present", "why": "GBM exists only on Linux and is not built"},
  {"id": "CVE-2026-147193", "part": "virglrenderer", "state": "not_affected", "justification": "code_not_present", "why": "Video decoding is not built"},

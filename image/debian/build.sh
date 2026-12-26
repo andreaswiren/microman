@@ -78,7 +78,7 @@ printf '#!/bin/sh\nexit 101\n' > "$ROOT/usr/sbin/policy-rc.d"; chmod 755 "$ROOT/
 echo "== Setting it up"
 rm -f "${ROOT:?}/etc/apt/sources.list" "${ROOT:?}/etc/apt/sources.list.d/0000sources.list" "${ROOT:?}/etc/resolv.conf"
 cp -r --no-preserve=ownership,mode "$SRC/files/." "$ROOT/"
-chmod 755 "$ROOT"/usr/local/bin/* "$ROOT"/usr/local/sbin/*
+chmod 755 "$ROOT"/usr/local/bin/* "$ROOT"/usr/local/sbin/* "$ROOT"/etc/X11/xinit/xinitrc.d/*
 chmod 440 "$ROOT/etc/sudoers.d/90-lxqt"
 install -d -m 755 "$ROOT/etc/apt/keyrings"
 install -m 644 "$KEYS"/*.asc "$KEYS"/*.gpg "$ROOT/etc/apt/keyrings/"

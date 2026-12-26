@@ -131,9 +131,9 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu:
         add("-virtfs", format!("local,id=share0,path={},mount_tag=clxqtshare,security_model=none{only_read}", opt(&saved.share.folder.to_string_lossy())));
     }
     if gpu {
-        // Without Vulkan (venus): the VM would reach the PC's Vulkan driver,
-        // and it does not start on Windows anyway.
-        add("-device", "virtio-vga-gl,blob=on".into());
+        // With Vulkan (venus) the VM reaches the PC's Vulkan driver, so only
+        // when it was asked for.
+        add("-device", if saved.vulkan && !saved.plain_graphics { "virtio-vga-gl,blob=on,hostmem=4G,venus=on" } else { "virtio-vga-gl,blob=on" }.into());
     } else if plain {
         add("-device", "VGA,vgamem_mb=64".into());
     } else if iso {

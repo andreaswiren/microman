@@ -201,6 +201,14 @@ impl Live {
         codes.iter().rev().for_each(|&c| screen.key(c, false));
     }
 
+    /// Types a text, for a VM that Windows' clipboard does not reach.
+    pub fn type_text(&self, text: &str, keyboard: &str) -> anyhow::Result<()> {
+        let screen = self.screen.clone().ok_or_else(|| anyhow::anyhow!("The VM shows no screen"))?;
+        let strokes = crate::typing::text(text, keyboard)?;
+        std::thread::spawn(move || strokes.iter().for_each(|keys| crate::mcp::press(&screen, keys)));
+        Ok(())
+    }
+
     fn size(&self) -> Option<Size<f32>> {
         let s = self.image.as_ref()?.size(0);
         Some(size(s.width.0 as f32, s.height.0 as f32))
@@ -257,12 +265,35 @@ impl Live {
         self.asked = want;
         self._settle = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
-            let _ = this.update(cx, |live, _| {
-                if let Some(screen) = &live.screen {
-                    screen.resize(want.0, want.1);
+            // A desktop that is just starting may miss it. The engine passes on
+            // only a size that is new, so it hears of another one in between.
+            for again in 0..6 {
+                let ask = |height: u32| move |live: &mut Live, _: &mut Context<Live>| live.screen.iter().for_each(|s| s.resize(want.0, height));
+                // The first time without looking: the picture may still be
+                // from before a change that is on its way.
+                if again > 0 {
+                    let there = |live: &mut Live, _: &mut Context<Live>| live.size().is_some_and(|s| (s.width as u32, s.height as u32) == want);
+                    if this.update(cx, there).unwrap_or(true) || this.update(cx, ask(want.1 - 2)).is_err() {
+                        return;
+                    }
+                    // Apart, or the VM may stay at the one in between.
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
                 }
-            });
+                if this.update(cx, ask(want.1)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+            }
         }));
+    }
+
+    /// Gives this window's keyboard to the VM.
+    pub fn take_keyboard(&self, window: &mut Window, cx: &mut App) {
+        if let (Some(screen), Some(handle)) = (&self.screen, handle(window)) {
+            window.blur(cx);
+            input::attach(handle);
+            input::capture(handle, screen.clone());
+        }
     }
 
     fn mouse_down(&mut self, b: MouseButton, at: (u32, u32), window: &mut Window, cx: &mut App) {

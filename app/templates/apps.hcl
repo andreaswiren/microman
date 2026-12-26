@@ -96,6 +96,48 @@ app "solidcraft" {
   packages = ["solidcraft"]
 }
 
+app "blender" {
+  name     = "Blender"
+  icon     = "shapes"
+  source   = "Debian"
+  packages = ["blender"]
+}
+
+app "sculta" {
+  name     = "Sculta"
+  icon     = "box"
+  source   = "GitHub release, wrong-nebula/sculta"
+  packages = ["sculta"]
+}
+
+app "bambu-studio" {
+  name     = "Bambu Studio"
+  icon     = "layers"
+  source   = "GitHub release, bambulab/BambuStudio"
+  packages = []
+}
+
+app "godot" {
+  name     = "Godot"
+  icon     = "gamepad-2"
+  source   = "GitHub release, godotengine/godot"
+  packages = []
+}
+
+app "unity" {
+  name     = "Unity Hub"
+  icon     = "boxes"
+  source   = "Unity's apt repository"
+  packages = ["unityhub"]
+}
+
+app "windows-apps" {
+  name     = "Windows apps"
+  icon     = "app-window"
+  source   = "Debian (Wine)"
+  packages = ["wine", "wine64", "libnotify-bin"]
+}
+
 app "pdfcraft" {
   name     = "PDFCraft"
   icon     = "file-text"

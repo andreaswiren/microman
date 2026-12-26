@@ -214,6 +214,13 @@ def sizes():
         check("it cannot be made smaller", vm()["disk"] == 1536 and size() == 1536 << 30)
         w.click("Memory in GB"), typed("Memory amount", "2,5", "key enter", "wait 1000"), w.shot("saved")
         check("Enter saves memory", vm()["memory"] == 2560, vm()["memory"])
+        w.click("Copying and sharing", wait=700), w.shot("3d-off")
+        flags = lambda: tuple(w.saved("Debian 13").get(k) for k in ("vulkan", "plain_graphics"))
+        before = flags()
+        w.click("3D for programs such as Blender", wait=500), w.shot("3d-on")
+        on = flags()
+        w.click("Draw without the graphics card", wait=500), w.click("3D for programs such as Blender", wait=500)
+        check("3D is off until it is turned on, and needs the graphics card", (before, on, flags()) == ((False, False), (True, False), (True, False)), (before, on, flags()))
         w.click("Summary", wait=600), w.shot("summary")
     finally:
         w.close(), clear(w.data)
@@ -587,6 +594,43 @@ def places():
         w.close(), clear(w.data)
 
 
+def full():
+    """Fullscreen: in and out with the button, the shortcut and the tab at the top."""
+    w = Window(shots="full")
+    windows = lambda: w.do("windows")["windows"]
+    screen = lambda: vm.run("DISPLAY=:0 xrandr | grep -oP 'current \\K[0-9]+ x [0-9]+'")
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600"), w.click("Create VM", wait=1500)
+        name = os.listdir(w.data + "/VMs")[0]
+        w.click("Start", wait=300)
+        vm = w.inside(name).until("running")
+        w.click(f"Go to {name}", wait=1500)
+        main, before = windows()[0]["id"], screen()
+        w.click("Fullscreen", wait=2500)
+        check("a window of its own", len(windows()) == 2, windows())
+        w.do(f"target {windows()[-1]['id']}", "wait 300"), w.shot("open")
+        check("the tab shows at first", w.has("Leave fullscreen"))
+        w.do("move 700 500", "wait 400"), w.shot("folded")
+        check("and folds", w.has("Fullscreen tab") and not w.has("Leave fullscreen"))
+        check("the VM gets the size of the whole display", until(lambda: screen() != before), (before, screen()))
+        w.do(f"move {windows()[-1]['width'] / 2:.0f} 4", "wait 500"), w.shot("tab")
+        check("it unfolds under the pointer", w.has("Leave fullscreen") and w.has("Ctrl+Alt+Del"))
+        w.click("Leave fullscreen", wait=1200), w.do(f"target {main}", "wait 500"), w.shot("back")
+        check("back in the window", len(windows()) == 1 and w.has("Fullscreen"), windows())
+        w.do("key ctrl-alt-enter", "wait 1500")
+        check("the shortcut goes in", len(windows()) == 2)
+        w.do(f"target {windows()[-1]['id']}", "key ctrl-alt-enter", "wait 1200", f"target {main}")
+        check("and out", len(windows()) == 1)
+        w.click("Go to Workspace", f"Pop out {name}", wait=1500), w.do(f"target {windows()[-1]['id']}", "wait 300")
+        w.click("Fullscreen", wait=1200), w.shot("own")
+        check("a window of its own goes too", w.has("Leave fullscreen"))
+        w.do("key ctrl-alt-enter", "wait 1000"), w.shot("own-back")
+        check("and stays a window", len(windows()) == 2 and w.has("Put back"))
+        vm.ask("shutdown"), until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40)
+    finally:
+        w.close(), clear(w.data)
+
+
 def linux():
     """The small Linux VM for terminals."""
     w = Window(shots="linux")
@@ -700,7 +744,7 @@ def ssh():
         check("a file there is edited", open(home + "/Documents/notes.txt").read() == "changed here")
         w.click("Close terminal Test server", wait=1500), w.shot("no-terminal")
         check("without the terminal its files are gone", not w.has("File Documents") and w.has("Show files"))
-        w.click("Choose a credential", wait=500), w.shot("choose"), w.do("key down", "key down", "key enter", "wait 500"), w.shot("chosen")
+        w.do("scroll 700 330 0 -900", "wait 300"), w.click("Choose a credential", wait=500), w.shot("choose"), w.do("key down", "key down", "key enter", "wait 500"), w.shot("chosen")
         w.click("Show files", wait=1500), w.shot("quiet")
         check("files need no terminal", w.has("File Documents") and not w.has("Close terminal Test server"))
         w.click("Connect", wait=800)
@@ -942,7 +986,7 @@ def programs():
         check("the user can say no", no == (False, "The user said no") and not glob.glob(w.data + "/run/*/vm.sock"), no)
         yes = answered("Allow once", "start_vm")
         check("and yes", yes == (True, "Done"), yes)
-        until(lambda: json.loads(tool("list_vms")[1])[0]["commands_and_files"], 150), w.do("wait 4000")
+        until(lambda: json.loads(tool("list_vms")[1])[0]["files"], 150), w.do("wait 4000")
         ok, picture = tool("screenshot")
         image = Image.open(io.BytesIO(base64.b64decode(picture["data"])))
         image.save(SHOTS + "/programs/seen.png")
@@ -1205,6 +1249,7 @@ def isos():
         got = (vm["system"], vm["os"], vm["virtio"], vm["memory"], vm["disk"], os.path.basename(vm["dvd"].replace("\\", "/")), vm["addresses"][0]["ip"])
         check("the VM is as chosen", got == ("iso", "apt", True, 512, 2, "toy-10.10-amd64.iso", "10.0.9.7/24"), got)
         check("the guide shows", w.has("QEMU guest agent") or w.has("Copy the commands"))
+        check("winget is only for Windows", not w.has("Unity Hub"))
         w.click("Take out the DVD", wait=600)
         check("the DVD can be taken out", w.saved(name)["vm"]["dvd"] == "")
         w.click("Hardware", wait=600), w.shot("hardware"), w.click("Works with anything", "DVD", wait=600)
@@ -1221,6 +1266,28 @@ def isos():
         w.click("New VM", wait=700), w.click("Install from an ISO file", wait=600), w.click("Install Windows 11", wait=500), w.shot("windows-2"), w.click("Size and network", wait=600), w.shot("windows-3")
     finally:
         w.close(), m.server.shutdown(), clear(w.data)
+
+
+def windows():
+    """Apps for a Windows VM, on its page and on those of the apps."""
+    data = tempfile.mkdtemp(prefix="mm-")
+    os.makedirs(data + "/VMs/Win")
+    subprocess.run([test_system() + "/engine-test/bin/qemu-img.exe", "create", "-q", "-f", "qcow2", data + "/VMs/Win/disk.qcow2", "1G"], check=True)
+    vm = {"name": "Win", "system": "iso", "os": "windows", "cpus": 2, "memory": 512, "disk": 1, "uefi": True, "networks": ["Limited"]}
+    json.dump({"synced": [], "first": [], "vm": vm}, open(data + "/VMs/Win/vm.json", "w"))
+    w = Window(data=data, shots="windows")
+    try:
+        w.row(0), w.click("After install", wait=700), w.shot("page")
+        check("apps can be picked", w.has("Unity Hub") and w.has("Godot") and not w.has("Sculta"))
+        w.click("Godot", "Unity Hub", wait=500), w.do("scroll 800 600 0 -900", "wait 400"), w.shot("picked")
+        check("the command shows", w.has("winget install --exact GodotEngine.GodotEngine Unity.UnityHub") or w.has("Copy the winget command"))
+        w.click("Install the apps in the VM", "Type it in the VM", wait=500)
+        check("a VM that is off is not started", not os.path.exists(data + "/VMs/Win/logs/vm.log"))
+        w.click("Godot", "Unity Hub", wait=500)
+        check("and it goes with the last app", not w.has("Copy the winget command"))
+        w.click("Go to Apps", wait=600), w.do('click label:"Search apps, packages or sources"', 'type "godot"', "wait 400"), w.click("App Godot", wait=600), w.shot("app")
+    finally:
+        w.close(), clear(data)
 
 
 def two():
@@ -1244,12 +1311,16 @@ def two():
         fps = [int(l.split(": ")[1].split()[0]) for l in shown if "pictures/s" in l]
         # Each screen reports every 2 seconds, so two give about 6 lines in 6 seconds.
         check("two VMs draw smoothly at once", len(fps) >= 5 and min(fps) >= 40, fps)
-        seen = []
+        seen, at_once = [], []
         home = w.do("windows")["windows"][0]["id"]
         for n in range(4):
             w.do('click label:"Pop out Two"', "wait 1500"), w.do(f"target {w.do('windows')['windows'][-1]['id']}", "wait 200")
-            seen.append(lit(w, f"own-{n}")), w.do('click label:"Put back"', f"target {home}", "wait 700")
-        check("its own window shows the VM, four times", min(seen) > 80, seen)
+            first, began = lit(w, f"own-{n}"), time.time()
+            # The VM's picture is there at once, and fills the window when the desktop has changed its size.
+            until(lambda: lit(w, f"own-{n}") > 80, 5)
+            seen.append(lit(w, f"own-{n}")), at_once.append(first), print("    filled after", round(1.5 + time.time() - began, 1))
+            w.do('click label:"Put back"', f"target {home}", "wait 700")
+        check("its own window shows the VM, four times", min(at_once) > 40 and min(seen) > 80, (at_once, seen))
         w.do('click label:"Fill the page with Two"', "wait 1500"), w.shot("full"), w.do('click label:"Fill the page with Two"', "wait 1500")
         late = [l for l in rates(w, 6) if "pictures/s" in l]
         check("both still draw", len(late) >= 5 and lit(w, "end") > 80, late)
@@ -1262,7 +1333,7 @@ def two():
         [v.stop() for v in vms.values()], clear(data)
 
 
-PARTS = {"update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places}
+PARTS = {"windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

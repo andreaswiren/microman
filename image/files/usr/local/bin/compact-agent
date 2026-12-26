@@ -307,34 +307,38 @@ def prune_cache(keep=2):
 
 def follow_display():
     """virtio-gpu announces a new preferred mode when the VM window is resized."""
+    changed = threading.Event()
+
     def right_size():
-        """True if the preferred mode is in use, else asks for it."""
+        """Asks for the preferred mode if it is not in use."""
         text = subprocess.run(["xrandr", "--query"], capture_output=True, text=True).stdout
         output = None
         for line in text.splitlines():
             if " connected" in line:
                 output = line.split()[0]
             elif output and "+" in line:
-                if "*" in line:
-                    return True
-                subprocess.run(["xrandr", "--output", output, "--preferred"], check=False)
-                return False
-        return False
+                if "*" not in line:
+                    subprocess.run(["xrandr", "--output", output, "--preferred"], check=False)
+                return
 
     def apply():
-        # A second change can arrive in the middle of the first.
-        for _ in range(10):
-            if right_size():
-                return
-            time.sleep(0.2)
+        # The desktop may notice the change later than this program, and a
+        # second one can arrive in the middle. So look for a while.
+        while True:
+            changed.clear()
+            for _ in range(8):
+                right_size()
+                if changed.wait(0.25):
+                    break
+            else:
+                changed.wait()
 
-    apply()
+    threading.Thread(target=apply, daemon=True).start()
     mon = subprocess.Popen(["udevadm", "monitor", "--udev", "--subsystem-match=drm"],
                            stdout=subprocess.PIPE, text=True)
     for line in mon.stdout:
         if "change" in line:
-            time.sleep(0.1)
-            apply()
+            changed.set()
 
 
 def main():

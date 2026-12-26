@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Windows program
+Comment=Runs programs made for Windows
+Exec=windows-app %f
+TryExec=wine
+Icon=wine
+NoDisplay=true
+MimeType=application/x-msdownload;application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-shortcut;application/x-bat;application/x-msdos-program;
