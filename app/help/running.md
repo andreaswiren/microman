@@ -50,4 +50,10 @@ Give the release page in **Settings**, as `owner/name` of a GitHub repository. {
 - **Install automatically** updates while the window is in the tray, and no VM has a window of its own.
 - **Off** looks only when you click **Check now**.
 
+If you used the installer, Windows' list of installed apps keeps showing the version that the installer put there.
+
+## Remove {app}
+
+Quit it in the tray, then remove it in Windows Settings under **Apps**. Your VMs and settings stay. To delete them too, delete the folders that **Settings** names, before you remove {app}.
+
 A download that does not match its checksum is thrown away, and the current version stays.

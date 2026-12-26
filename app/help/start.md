@@ -4,7 +4,7 @@
 2. Pick a system or a master, then a name, folder, network and the apps you want.
 3. Click **Create VM**, then **Start**.
 
-Debian 13 is ready to use. Install other systems yourself: see **Install from an ISO file**.
+The first time you choose Debian 13, {app} makes it on this PC from Debian's own packages. It needs the internet, about 80 MB of Alpine Linux as a tool, and some minutes. After that, new Debian VMs are ready at once. Install other systems yourself: see **Install from an ISO file**.
 
 Right-click a VM to start it, back it up, change its network, clone it or delete it.
 

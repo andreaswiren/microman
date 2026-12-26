@@ -22,4 +22,8 @@ Turn on **Use this PC's passkeys there** and connect again. When a site in the s
 - **An account in Protected Users** cannot sign in, because Kerberos is missing.
 - **GNOME:** turn on **Newer graphics**.
 
-Sound, files, printers and several monitors are not passed on. RDP runs on this PC, not in a VM, so it can reach your local network.
+## Its files
+
+The folder button at the right edge shows files of the same computer, for upload and download. This needs an SSH server or Windows file sharing there: see **Files**.
+
+Sound, printers and several monitors are not passed on. RDP runs on this PC, not in a VM, so it can reach your local network.

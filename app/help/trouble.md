@@ -1,6 +1,7 @@
 ## A VM does not start
 
 - Check that the drive has free space.
+- Check that Windows Hypervisor Platform is on: search for **Turn Windows features on or off** in the Start menu, tick it and restart the PC.
 - Check that virtualization is turned on: Task Manager, **Performance**, **CPU**.
 - Shut down other VMs if memory is low.
 

@@ -349,6 +349,16 @@ pub fn set_startup(on: bool) -> std::io::Result<()> {
     if result == ERROR_SUCCESS { Ok(()) } else { Err(std::io::Error::from_raw_os_error(result as i32)) }
 }
 
+/// For the uninstaller: Windows must not start what is gone. Another copy of the
+/// program may be the one that starts, and keeps its entry.
+pub const FORGET: &str = "--forget-startup";
+pub fn forget_startup() {
+    let ours = command().map(|c| wide(c).iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>());
+    if ours.is_ok_and(|ours| read(RUN, &entry(), RRF_RT_REG_SZ).is_some_and(|now| now.eq_ignore_ascii_case(&ours))) {
+        let _ = set_startup(false);
+    }
+}
+
 /// The exe may have been moved since. Windows would then start nothing.
 pub fn mend_startup() {
     let Some(now) = read(RUN, &entry(), RRF_RT_REG_SZ) else { return };

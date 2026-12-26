@@ -3,7 +3,7 @@
 Click the terminal button in the title bar to fold in the terminals below the page. **+** opens:
 
 - **PowerShell** on this PC.
-- **Linux terminal**, a small Debian VM without a desktop. It is made the first time.
+- **Linux terminal**, a small Alpine VM without a desktop. It is made the first time, from a download of about 80 MB.
 - a terminal in a VM that is running.
 - an SSH connection.
 
@@ -30,6 +30,12 @@ Click **+** next to SSH and type the address. Then choose a credential for it, o
 - The first time, {app} shows the server's key. Compare it with what the server's owner gave you before you type yes.
 - If the key changes later, the connection is refused. If you know that the server was set up again, click **Forget its key**.
 - To log in with a key, make one in the credential, click **Copy public key**, and add it to `~/.ssh/authorized_keys` on the server.
+
+### Files of the server
+
+The folder button at the right edge unfolds the files of the server, over SFTP. **Upload** and **Download** copy files and folders. You can also edit text files, and move, rename and delete. The panel uses a connection of its own with the same login.
+
+The panel works for a terminal in a VM too.
 
 SSH and PowerShell run on this PC, not in a VM, so they can reach your local network.
 

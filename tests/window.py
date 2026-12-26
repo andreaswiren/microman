@@ -8,6 +8,7 @@ its own data folder and at most one VM running at a time.
 import hashlib
 import zipfile, glob, os, re, shutil, subprocess, sys, threading, time
 import runner
+from PIL import Image
 from runner import *
 from screens import App
 
@@ -72,9 +73,12 @@ class Inside(Runner):
     def __init__(self, window, name):
         self.data, self.folder, self.own = window.data, window.folder(name), False
         end = time.time() + 20
-        while not (found := glob.glob(self.data + "/run/*/vm.sock")):
+        # With several VMs: the one that nobody asked for by another name.
+        known = window.__dict__.setdefault("known", {})
+        while not (found := [f for f in glob.glob(self.data + "/run/*/vm.sock") if known.get(f, name) == name]):
             assert time.time() < end, "the VM's process did not start " + self.log("vm")
             time.sleep(.1)
+        known[found[0]] = name
         self.status, self.over, self.answers, self.n = {}, None, {}, 0
         time.sleep(.3)
         self.pipe = Pipe(found[0], self.hear)
@@ -137,6 +141,8 @@ def life():
         w.shot("overview")
         before = w.has("Fill the page with PAW test")
         w.do("click 390 230", "wait 1500"), w.shot("large")
+        colours = len(Image.open(f"{SHOTS}/life/large.png").convert("RGB").crop((400, 200, 1200, 980)).getcolors(1 << 24))
+        check("the desktop is drawn", colours > 100, colours)
         check("a click on the picture opens it large", not before and w.has("Fill the page with PAW test"))
         vm.run("echo first > ~/note; sync")
         w.row(0), w.click("Shut down")
@@ -577,7 +583,7 @@ def first():
         check("it updates", until(lambda: not vm.status.get("task") and w.saved(name)["updated"], 60), vm.status)
         check("nothing went wrong", not vm.status.get("error"), vm.status.get("error"))
         vm.ask("shutdown"), until(lambda: not glob.glob(data + "/run/*/vm.sock"), 40)
-        w.click("Settings"), w.do("scroll 700 500 0 -2600", "wait 500"), w.shot("settings")
+        w.click("Go to Settings"), w.do("scroll 700 500 0 -2600", "wait 500"), w.shot("settings")
     finally:
         w.close()
         subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='microman.exe'\" | Where-Object { $_.CommandLine -like '*--run-vm*" + os.path.basename(data) + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])

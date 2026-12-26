@@ -3101,29 +3101,10 @@ index 2cb81967..c71dfb2d 100644
      uint32_t large_screen = 0;
  
 diff --git a/hw/display/virtio-gpu-virgl.c b/hw/display/virtio-gpu-virgl.c
-index f71f287d..72dad61f 100644
+index f71f287d..90cf6ed7 100644
 --- a/hw/display/virtio-gpu-virgl.c
 +++ b/hw/display/virtio-gpu-virgl.c
-@@ -24,6 +24,18 @@
- 
- #include <virglrenderer.h>
- 
-+/*
-+ * Windows-host video-accel support: virglrenderer's VA-API (virgl_video)
-+ * interface is initialised with a DRM fd on Linux, but on Windows our
-+ * D3D11 Video Decoder backend ignores the fd entirely. Return -1 so the
-+ * backend uses its own device enumeration; this callback just needs to
-+ * exist for VIRGL_RENDERER_USE_VIDEO to work.
-+ */
-+static int virgl_get_drm_fd_stub(void *opaque)
-+{
-+    return -1;
-+}
-+
- /*
-  * VIRGL_CHECK_VERSION available since libvirglrenderer 1.0.1 and was fixed
-  * in 1.1.0. Undefine bugged version of the macro and provide our own.
-@@ -507,6 +519,7 @@ static void virgl_cmd_context_create(VirtIOGPU *g,
+@@ -507,6 +507,7 @@ static void virgl_cmd_context_create(VirtIOGPU *g,
      trace_virtio_gpu_cmd_ctx_create(cc.hdr.ctx_id,
                                      cc.debug_name);
  
@@ -3131,15 +3112,7 @@ index f71f287d..72dad61f 100644
      if (cc.context_init) {
          if (!virtio_gpu_context_init_enabled(g->parent_obj.conf)) {
              qemu_log_mask(LOG_GUEST_ERROR, "%s: context_init disabled",
-@@ -1386,6 +1399,7 @@ static struct virgl_renderer_callbacks virtio_gpu_3d_cbs = {
- #if VIRGL_VERSION_MAJOR >= 1
-     .write_context_fence = virgl_write_context_fence,
- #endif
-+    .get_drm_fd          = virgl_get_drm_fd_stub,
- };
- 
- static void virtio_gpu_print_stats(void *opaque)
-@@ -1421,7 +1435,7 @@ static void virtio_gpu_fence_poll(void *opaque)
+@@ -1421,7 +1422,7 @@ static void virtio_gpu_fence_poll(void *opaque)
      virgl_renderer_poll();
      virtio_gpu_process_cmdq(g);
      if (!QTAILQ_EMPTY(&g->cmdq) || !QTAILQ_EMPTY(&g->fenceq)) {
@@ -3148,15 +3121,9 @@ index f71f287d..72dad61f 100644
      }
  }
  
-@@ -1474,7 +1488,13 @@ static int virtio_gpu_virgl_init(VirtIOGPU *g)
-     uint32_t flags = 0;
+@@ -1475,6 +1476,7 @@ static int virtio_gpu_virgl_init(VirtIOGPU *g)
      VirtIOGPUGL *gl = VIRTIO_GPU_GL(g);
  
-+#ifdef VIRGL_RENDERER_USE_VIDEO
-+    /* Enable virglrenderer's VA-API/video backend (D3D11 Video on Windows). */
-+    flags |= VIRGL_RENDERER_USE_VIDEO;
-+#endif
-+
  #if VIRGL_RENDERER_CALLBACKS_VERSION >= 4
 +    fflush(stderr);
      if (qemu_egl_display) {
@@ -3337,6 +3304,24 @@ index b7256389..0c6ff42e 100644
 +        else:
              print(f'error making symbolic link {dest}', file=sys.stderr)
              raise e
+diff --git a/system/dma-helpers.c b/system/dma-helpers.c
+index 0d592f64..5e4fc761 100644
+--- a/system/dma-helpers.c
++++ b/system/dma-helpers.c
+@@ -200,6 +200,13 @@ static void dma_aio_cancel(BlockAIOCB *acb)
+         address_space_unregister_map_client(dbs->sg->as, dbs->bh);
+         qemu_bh_delete(dbs->bh);
+         dbs->bh = NULL;
++        /*
++         * Nothing else will ever finish this request: without giving up its
++         * reference here, blk_aio_cancel() waits for ever with the big lock
++         * held and the VM hangs (AHCI port reset, CVE-2021-3735).
++         */
++        dma_complete(dbs, -ECANCELED);
++        return;
+     }
+     if (dbs->common.cb) {
+         dbs->common.cb(dbs->common.opaque, -ECANCELED);
 diff --git a/system/vl.c b/system/vl.c
 index 7ae6a829..31f10c99 100644
 --- a/system/vl.c

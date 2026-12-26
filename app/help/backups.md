@@ -33,4 +33,6 @@ Open the VM and click **Restore** next to the backup. It comes back as a new VM,
 
 A backup of a clone includes what it uses from its master, so it can be restored on its own.
 
-A backup holds everything on the VM, including saved passwords and files. The backup of a protected VM is encrypted, and the passkeys, PIN and recovery key from that day open it. On another PC the PIN does not work, so keep the recovery key. Other backups are **not encrypted**: keep them somewhere only you can open.
+A backup holds everything on the VM, including saved passwords and files. The backup of a protected VM is encrypted, and the passkeys, PIN and recovery key from that day open it. On another PC the PIN does not work, so keep the recovery key. A backup holds the VM's virtual TPM, with the keys in it. A clone gets a new TPM: if Windows in it uses BitLocker, it asks for the BitLocker recovery key once.
+
+Other backups are **not encrypted**: keep them somewhere only you can open.

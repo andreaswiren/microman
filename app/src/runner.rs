@@ -112,6 +112,24 @@ impl Log {
     }
 }
 
+/// Whether Windows lets us run VMs. The library is there only when the feature is.
+fn hypervisor() -> bool {
+    use windows_sys::Win32::{Foundation::FreeLibrary, System::LibraryLoader::*};
+    type Ask = unsafe extern "system" fn(i32, *mut u32, u32, *mut u32) -> i32;
+    // SAFETY: only from Windows' own folder. The function is called as Windows
+    // describes it: 0 asks for a BOOL, whether the hypervisor runs.
+    unsafe {
+        let library = LoadLibraryExW(windows_sys::core::w!("WinHvPlatform.dll"), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if library.is_null() {
+            return false;
+        }
+        let (mut runs, mut size) = (0u32, 0u32);
+        let known = GetProcAddress(library, windows_sys::s!("WHvGetCapability")).is_some_and(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Ask>(f)(0, &mut runs, 4, &mut size) >= 0);
+        FreeLibrary(library);
+        known && runs != 0
+    }
+}
+
 /// The first line on standard input.
 #[derive(Serialize, Deserialize)]
 pub struct Start {
@@ -206,6 +224,7 @@ pub fn run(folder: &Path) -> Result<()> {
     let _held = store::hold(&folder)?;
     let saved = Saved::load(&folder)?;
     ensure!(!saved.vm.master, "a master does not run");
+    ensure!(hypervisor(), "Windows Hypervisor Platform is turned off. Turn it on under \"Turn Windows features on or off\", then restart the PC");
     let settings = Settings::load(&data_folder());
     let system = System::installed(&start.images).context("the VM engine is not installed")?;
     let run = store::run_folder(&folder);

@@ -131,9 +131,9 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu:
         add("-virtfs", format!("local,id=share0,path={},mount_tag=clxqtshare,security_model=none{only_read}", opt(&saved.share.folder.to_string_lossy())));
     }
     if gpu {
-        // Address space for the graphics card, not memory that is taken.
-        let room = if vm.memory < 4096 { "2G" } else { "4G" };
-        add("-device", format!("virtio-vga-gl,blob=on,venus=on,hostmem={room}"));
+        // Without Vulkan (venus): the VM would reach the PC's Vulkan driver,
+        // and it does not start on Windows anyway.
+        add("-device", "virtio-vga-gl,blob=on".into());
     } else if plain {
         add("-device", "VGA,vgamem_mb=64".into());
     } else if iso {
@@ -152,6 +152,10 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu:
         }
     }
     a.extend(["-nodefaults", "-no-user-config", "-no-reboot"].map(str::to_owned));
+    // For tests: writes what the engine does to its log, like "virtio_gpu_cmd*".
+    if cfg!(feature = "driver") && let Ok(what) = std::env::var("MICROMAN_TEST_TRACE") {
+        a.extend(what.split(',').flat_map(|w| ["-trace".to_owned(), w.to_owned()]));
+    }
     a
 }
 

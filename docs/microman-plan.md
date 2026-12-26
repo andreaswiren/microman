@@ -9,7 +9,7 @@ real Debian VMs. State on 26 December 2026:
 
 | Works, tested with real VMs or files | Can be prepared, but does nothing yet |
 |---|---|
-| Debian 13 with LXQt: making, starting, hardware, live screens | Other ready-made systems and desktops, UEFI, TPM, answer files |
+| Debian 13 with LXQt: making, starting, hardware, live screens | Other ready-made systems and desktops, answer files |
 | Own ISO files with a guided setup, boot order and DVD (with a small test system; no real installer tried yet) | |
 | Limited network over IPv4 and IPv6, with allow-lists, traffic log, statistics, alerts | NAT, bridged and private networks, VLAN, DHCP |
 | Up to 8 network adapters, each with its own IPv4 and IPv6 address | |
@@ -24,6 +24,9 @@ real Debian VMs. State on 26 December 2026:
 | Remote desktops (RDP) with passkeys passed through (against a test server; no real Windows server tried yet) | |
 | Updating itself from a release page (against a test server) | |
 | Apps and templates, also your own | |
+| UEFI, Secure Boot and TPM 2.0 (with a small test system) | |
+| Files of SSH servers and remote desktops: SFTP; Windows file sharing not tried yet | |
+| An installer (MSI), a parts list and a check for known vulnerabilities in every build | |
 
 Each VM has a process of its own (`Microman.exe --run-vm FOLDER`), so it goes on
 when the window is closed.
@@ -33,14 +36,12 @@ when the window is closed.
 | Part | Choice | Why |
 |---|---|---|
 | Main app | Rust with GPUI Kit 1.1 | As asked. It compiles and runs on this PC, with Rust 1.100.1. |
-| VM engine | WINQ-EMU, one process per VM | Already tested here with a GPU-accelerated Debian desktop. |
+| VM engine | QEMU with WINQ-EMU's changes, one process per VM | Already tested here with a GPU-accelerated Debian desktop. |
 | Network and sharing core | Rust, in the VM's own process | It replaced the older Go core. Isolation was tested again from inside a VM. |
 | Templates | HCL, the syntax Terraform uses, read by Microman itself | Familiar, and nothing else to install. It is not Terraform: Terraform modules and providers do not work in it. |
 
-Meant to change: the exe should hold only a small Alpine system for the Linux terminal,
-and download Debian when it is first used. Today there is still one large exe. Windows cannot start an exe of 4 GB or more, and the
-Debian image takes 2.4 GB. The exe therefore holds Debian with LXQt, and
-everything else is downloaded when first used.
+The exe holds the program and the VM engine, about 90 MB, and no system. Alpine is
+downloaded and Debian is made on the PC when first used.
 
 ## The program window
 
@@ -193,9 +194,8 @@ that fails, the old one stays.
 
 A release needs a tag like `v1.2.3` and a file named `<id>.exe`. Two things to know:
 
-- **GitHub accepts files up to 2 GB.** The one exe with Debian inside is 2.5 GB, so
-  updates carry the program without the system image. The first download has to be
-  split or placed elsewhere.
+- **The installer** puts the same exe in place, so an installed Microman updates itself the
+  same way. Windows' list of installed apps then keeps showing the installer's version.
 - **Whoever controls the GitHub account controls the update.** The checksum comes
   from the same place as the file. Before the first release, releases should be
   signed with a key that is not kept on GitHub.
@@ -207,8 +207,7 @@ starts VMs itself.
 
 Name, icon, logo, publisher, first theme and release address are in one folder,
 [app/brand](../app/brand/README.md). Point `MICROMAN_BRAND` to another folder to
-build another brand. Tested with a made-up brand. The Debian image and today's
-`CompactLXQt.exe` are not branded yet.
+build another brand. Tested with a made-up brand. The Debian system is not branded.
 
 ## Systems and desktops
 
@@ -217,7 +216,7 @@ A second VM with the same choice starts from that layer.
 
 | System | Desktops | Source | Checked |
 |---|---|---|---|
-| Debian 13 | LXQt, KDE Plasma 6.3, GNOME 48, COSMIC 1.12 | In the exe | LXQt runs. The full Plasma (1.6 GB) and GNOME (1.0 GB) downloads resolve. COSMIC installs, but has not been started. |
+| Debian 13 | LXQt, KDE Plasma 6.3, GNOME 48, COSMIC 1.12 | Made on the PC | LXQt runs. The full Plasma (1.6 GB) and GNOME (1.0 GB) downloads resolve. COSMIC installs, but has not been started. |
 | Fedora 45 | GNOME 51, KDE Plasma 6.8, COSMIC 1.12 | Official cloud image | Versions and image exist |
 | Ubuntu 26.10 | Ubuntu GNOME | Official cloud image, 820 MB | Image exists |
 | Arch Linux | Plasma, GNOME, COSMIC | Official VM image, 484 MB | Image and signature exist |
@@ -520,24 +519,17 @@ addresses; they are not offered yet and will use the same sources.
 
 ## TPM, UEFI and Windows 11
 
-**Not possible with today's engine.** It has only BIOS firmware, and rejects `-tpmdev`:
-QEMU's own build file leaves TPM out on Windows, and WINQ-EMU does the same. QEMU also
-talks to its TPM program in a way that Windows lacks (passing open files over a socket).
+Built and tested with a small test system. A real Windows 11 or Windows Server has not
+been installed yet.
 
-The design, to be built and tested:
-
-1. **Own engine build** from WINQ-EMU's source with TPM allowed there, and the TPM's
-   data on a second private socket.
-2. **The TPM** (2.0, based on the TCG reference code) runs in the VM's own Microman process.
-3. **Its state** is a file in the VM's folder, encrypted with the VM's key. Snapshots
-   and backups include it, so a restored VM keeps its BitLocker and Windows Hello keys.
-   A clone gets a new TPM, and Microman warns that BitLocker then asks for its recovery key.
-4. **UEFI** from QEMU's edk2 firmware, with a store of settings per VM.
-5. **Secure Boot** is the uncertain part. The usual way needs a processor mode that may
-   be missing with Windows' virtualization; QEMU's `uefi-vars` device could avoid it.
-
-A backup with a TPM's state holds keys, so it should only be made of a protected VM or
-with a warning. It needs a compiler toolchain, QEMU's source and the firmware.
+- **The engine** is QEMU 11.2.0 with WINQ-EMU's and our changes. `engine/` builds it.
+- **The TPM** (2.0, from libtpms, which builds on the TCG's code) is a small program of its
+  own, `microman-tpm.exe`, one for each running VM.
+- **Its state** is in the VM's folder, encrypted with the VM's key if the VM is protected.
+  Snapshots and backups include it. A clone gets a new TPM, so BitLocker then asks for its
+  recovery key.
+- **UEFI with Secure Boot** is edk2, built by `tpm/build-uefi.py`. QEMU's `uefi-vars` device
+  keeps the settings, because the usual way needs a processor mode that is missing here.
 
 ## Folders
 
@@ -581,16 +573,17 @@ and untested. Backups of unprotected VMs are not encrypted, so keep them somewhe
    **done** for Limited. NAT, private networks and DHCP remain. Every mode gets the isolation test before it can be chosen.
 4. **Debian desktops**: Plasma, GNOME, COSMIC, as shared layers.
 5. **Fedora, Ubuntu and Arch** from cloud images, with templates applying for real.
-6. **Your own ISO: done** for BIOS. **UEFI, TPM** and answer files remain, then **CachyOS, Omarchy, Zorin and
+6. **Your own ISO: done**, with UEFI and TPM. Answer files remain, then **CachyOS, Omarchy, Zorin and
    ReactOS** from their installers.
 7. **Bridged mode**, last because it needs the driver decision.
-8. **Documentation**, final exe, and the isolation test once more.
+8. **A Linux version**, with deb and rpm packages. Starting VMs, live screens, passkeys,
+   the PIN and the tray use Windows and each need a Linux counterpart.
 
 ## Risks to know about
 
 - **Updates are not signed yet.** See [Updates of Microman](#updates-of-microman).
-- **Disk space.** Each extra system or desktop takes several GB, and drive C: has
-  about 80 GB left. The folders can be put on another drive.
+- **Disk space.** Each extra system or desktop takes several GB. The folders can be put on
+  another drive.
 - **Live screens** depend on our fixes around the engine. Every new engine
   version must pass `tests/screens.py` before it is used.
 - **Other desktops and the GPU.** Only LXQt has been tried with this engine's

@@ -6,11 +6,15 @@
 4. Start the VM and follow the system's own installer on its screen.
 5. Open **After install** on the VM's page. It tells what that system still needs, such as the guest agent and drivers, and which commands to run.
 
-## What does not work yet
+## UEFI, Secure Boot and TPM
 
-The engine starts systems with an ordinary BIOS only. **Windows 11**, and other systems that need UEFI, Secure Boot or a TPM, do not start yet.
+The page **Hardware** has them. Windows 11 needs all three, and the guided setup turns them on for it. The virtual TPM belongs to the VM. It is part of its snapshots and backups, and encrypted when the VM is protected.
 
-{app} checks its own part with a small test system. Real systems have not all been tried: some may lack drivers for the disk or network during installation.
+## What is not tested yet
+
+{app} checks its own part, with UEFI, Secure Boot and the TPM, with a small test system. **Windows 11** and Windows Server have not been installed for real yet. Other systems may lack drivers for the disk or network during installation.
+
+Systems that need Vulkan or the PC's video decoder do not get them.
 
 ## Addresses of ISO files
 

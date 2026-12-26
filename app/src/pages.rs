@@ -38,10 +38,9 @@ const HELP: [(&str, &str); 15] = [
     ("Something is not working", include_str!("../help/trouble.md")),
 ];
 
-const VERSIONS: [(&str, &str); 4] = [
+const VERSIONS: [(&str, &str); 3] = [
     (env!("BRAND_NAME"), env!("CARGO_PKG_VERSION")),
-    ("Included system", "Debian 13"),
-    ("VM engine", "WINQ-EMU alpha10, QEMU 11"),
+    ("VM engine", "QEMU 11.2.0"),
     ("Interface", "GPUI Kit 1.1"),
 ];
 

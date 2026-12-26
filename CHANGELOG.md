@@ -1,0 +1,25 @@
+# Changes
+
+## 0.1.0 (not released yet)
+
+The first release.
+
+- Makes, runs, clones, protects and backs up VMs on Windows 11.
+- Alpine and Debian are downloaded and made on your PC, so the program is small.
+- An installer (MSI) that needs no administrator, with starting at sign-in as a choice.
+- Systems from ISO files, with UEFI, Secure Boot and a virtual TPM 2.0. Backups hold the TPM.
+- Files of VMs, SSH servers and remote desktops in a side panel, with upload and download.
+- Says what to do when Windows Hypervisor Platform is turned off.
+
+### Security
+
+- The VM engine is QEMU 11.2.0 with current graphics libraries, including fixes that no
+  release of virglrenderer has yet (CVE-2026-130505, CVE-2026-130506).
+- Vulkan and video decoding are left out of the engine. VMs could reach the PC's graphics
+  driver through them.
+- Every release lists all its parts, and a build stops at a known hole nobody examined.
+
+### Fixed since the test versions
+
+- A new VM's desktop could stay black at its first start, because the VM got its name while
+  the desktop was starting.

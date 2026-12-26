@@ -9,11 +9,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from vm import VM
 
 TAG, COMMIT = "edk2-stable202611", "556dcfb466e9f05affeaff881d738807f8156d3c"
+# Newer than the one edk2 comes with, for its security fixes.
+OPENSSL, OPENSSL_COMMIT = "openssl-3.5.10", "938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
 FLAGS = "SECURE_BOOT_ENABLE=TRUE QEMU_PV_VARS=TRUE TPM2_ENABLE=TRUE TPM2_CONFIG_ENABLE=TRUE NETWORK_IP6_ENABLE=TRUE FD_SIZE_4MB BUILD_SHELL=FALSE"
 BUILD = f"""set -e; cd /tmp; mkdir -p b; sudo mount -t tmpfs -o size=9g none b; sudo chmod 777 b; cd b
 git clone -q --depth 1 -b {TAG} https://github.com/tianocore/edk2.git; cd edk2
 test "$(git rev-parse HEAD)" = {COMMIT}
 git submodule --quiet update --init --depth 1 --jobs 8
+git -C CryptoPkg/Library/OpensslLib/openssl fetch -q --depth 1 origin tag {OPENSSL}
+git -C CryptoPkg/Library/OpensslLib/openssl checkout -q {OPENSSL}
+test "$(git -C CryptoPkg/Library/OpensslLib/openssl rev-parse HEAD)" = {OPENSSL_COMMIT}
 export PYTHON_COMMAND=python3 WORKSPACE=$PWD PACKAGES_PATH=$PWD
 make -C BaseTools -j12 >/tmp/tools.log 2>&1 || {{ tail -30 /tmp/tools.log; exit 1; }}
 set +e; . ./edksetup.sh >/dev/null; set -e

@@ -22,5 +22,21 @@ In an MSYS2 UCRT64 shell:
     bash engine/build-qemu.sh WORK
     bash engine/stage-engine.sh WORK
 
-Then `python glfix/fetch.py …` for the graphics libraries (see that file), and
-`python build.py` at the top of the project for the rest.
+The firmware is made before the last of these, by `../tpm/build-uefi.py`, in a VM.
+
+Then the graphics libraries and the licences, where ENGINE is `WORK/stage/bin`:
+
+    python glfix/fetch.py SOME_FOLDER OUT ENGINE   # then copy OUT over ENGINE
+    python engine/licences.py WORK ENGINE
+
+ANGLE, the graphics library, is taken ready-made from Electron's release, which follows
+Chrome's security fixes. Put the checksums of its two files in `components.json`.
+
+`python engine/sources.py WORK DOWNLOADS microman-engine-sources.zip` collects the source
+code that a release must offer. `python build.py` at the top of the project does the rest.
+
+## When a build stops at a known vulnerability
+
+Update the part if there is a newer version. If the hole cannot matter here, or our
+patches fix it, say so with the reason in `vulnerabilities.json`. The reason ends up in
+the reports of the release, so it must be true.

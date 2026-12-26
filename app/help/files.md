@@ -4,7 +4,15 @@ Click the folder button at the right edge of a VM's page to unfold its files. Th
 
 - You work as the desktop user in the VM, not as root.
 - Deleted files go to the VM's trash.
-- To move files between Windows and a VM, use its shared folder, or copy and paste.
+- **Upload** and **Download** copy files and folders between this PC and the VM. The shared folder and copy and paste work too.
+
+## Files of SSH servers and remote desktops
+
+The same button is there for SSH connections and remote desktops.
+
+- **SSH** uses SFTP, with the login of the connection.
+- **Remote desktops** cannot list files by themselves. {app} reaches the same computer in another way. It uses SSH (SFTP) if that computer has an SSH server. **Use Windows file sharing instead** is for shares on a Windows computer. Windows file sharing has not been tried against a real server yet.
+- Deleting on a server is for good: there is no trash.
 
 ## Files of this PC
 

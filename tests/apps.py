@@ -5,7 +5,7 @@ from vm import VM
 root, image, shots = sys.argv[1:4]
 want = dict((a.split("=", 1) + [""])[:2] for a in sys.argv[4:])
 here = os.path.dirname(os.path.abspath(__file__))
-catalog = {p["id"]: p for p in json.load(open(here + "/../launcher/assets/catalog.json", encoding="utf-8"))}
+catalog = {p["id"]: p for p in json.load(open(here + "/../app/assets/catalog.json", encoding="utf-8"))}
 HELPER = '''
 import importlib.util, importlib.machinery, json, sys
 loader = importlib.machinery.SourceFileLoader("cc", "/usr/local/sbin/compact-control")

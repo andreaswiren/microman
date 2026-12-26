@@ -22,7 +22,7 @@ use crate::template::{Library, Vm};
 /// The size of the image's disk.
 pub const IMAGE_GB: u64 = 64;
 
-pub const CATALOG: &str = include_str!("../../launcher/assets/catalog.json");
+pub const CATALOG: &str = include_str!("../assets/catalog.json");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

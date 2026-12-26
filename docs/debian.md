@@ -1,7 +1,7 @@
 # The Debian system
 
-Debian 13 (trixie) with LXQt, made by `image/build-image.sh`. Every VM starts
-from this image and keeps its own changes.
+Debian 13 (trixie) with LXQt, made on your PC by `image/build.py` and the
+scripts in `image/debian`, from Debian's own packages. Every VM starts from this image and keeps its own changes.
 
 ## In every VM
 
@@ -65,7 +65,7 @@ may ask you to sign in again or keep sign-ins without extra encryption.
 
 - Debian and all package sources: 6 minutes after start, then every 6 hours.
 - Apps from GitHub, and Antigravity CLI: 9 minutes after start, then every 6 hours.
-- Everything at once: **Update** in the manager, or `sudo compact-update` in the VM.
+- Everything at once: **Update** on the VM's page, or `sudo compact-update` in the VM.
 - A package source may only supply its own app. If a package adds a source of
   its own, that source is removed.
 - Node.js stays on version 26, and Rust and npm packages update when you run
@@ -73,17 +73,8 @@ may ask you to sign in again or keep sign-ins without extra encryption.
 
 ## Building it
 
-With Docker Desktop, everything at once:
-
-    ./build.ps1
-
-Without Docker, in a throwaway VM that needs a data folder with an earlier image:
-
-    python image/build-in-vm.py DATA_ROOT build/base.qcow2
-    python launcher/build-in-vm.py DATA_ROOT build
-
-The second way took 5 minutes here and can be kept off this PC's faulty
-processor cores. The Docker way has not been run since it was changed.
+Microman makes it by itself the first time you choose Debian 13. It starts a small Alpine
+VM, which installs Debian on a new disk.
 
 ## Tests
 
@@ -92,4 +83,4 @@ processor cores. The Docker way has not been run since it was changed.
 | `tests/image.py` | Tools, shell, tmux, start menu, shutdown rights, services |
 | `tests/apps.py` | Installs apps, opens them, checks for updates, removes them |
 | `tests/isolation-guest.sh` | Tries to reach the local network from inside, with the VM's own firewall off |
-| `launcher` tests | Network rules, files and the life of a VM |
+| `tests/vm_*.py`, `tests/window.py` | Network rules, files and the life of a VM |

@@ -1246,6 +1246,9 @@ fn main() {
         }
         return;
     }
+    if arguments.first().is_some_and(|a| a == tray::FORGET) {
+        return tray::forget_startup();
+    }
     if arguments.first().is_some_and(|a| a == "--mcp") {
         let port = Settings::load(&settings::data_folder()).mcp_port;
         if let Err(e) = mcp::bridge(port) {

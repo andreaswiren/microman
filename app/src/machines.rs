@@ -273,11 +273,12 @@ fn identity(vm: &Vm) -> First {
     let plain: String = vm.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let plain = plain.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
     let host = if plain.is_empty() { "vm".to_owned() } else { plain.chars().take(60).collect() };
-    let id = if vm.system == crate::builder::ALPINE { "" } else { "; rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup; ln -sf /etc/machine-id /var/lib/dbus/machine-id" };
+    // Alpine has no desktop, so its name counts at once.
+    let id = if vm.system == crate::builder::ALPINE { format!("; hostname {host}") } else { "; rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup; ln -sf /etc/machine-id /var/lib/dbus/machine-id".to_owned() };
     First {
         root: true,
         run: format!(
-            "echo {host} > /etc/hostname; sed -i '/^127.0.1.1/d' /etc/hosts; echo '127.0.1.1 {host}' >> /etc/hosts; hostname {host}{id}"
+            "echo {host} > /etc/hostname; sed -i '/^127.0.1.1/d' /etc/hosts; echo '127.0.1.1 {host}' >> /etc/hosts{id}"
         ),
     }
 }
@@ -1179,6 +1180,8 @@ mod tests {
         let named = |name: &str| crate::template::Vm { name: name.into(), ..Default::default() };
         let run = identity(&named("PAW $(reboot); 'Ö' & co")).run;
         assert!(run.starts_with("echo paw-reboot-co > /etc/hostname;"), "{run}");
+        // No program could open a window on a desktop whose name changes.
+        assert!(!run.contains("; hostname "), "{run}");
         assert!(identity(&named("åäö")).run.starts_with("echo vm > "));
     }
 }

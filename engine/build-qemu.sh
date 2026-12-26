@@ -5,7 +5,7 @@
 set -e
 cd "$(cygpath -u "$(cd "$1" && pwd -W)")"; export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1777269494
 if [ ! -f /ucrt64/lib/pkgconfig/virglrenderer.pc ]; then
-  meson setup virgl-build virglrenderer --buildtype=release --prefix=/ucrt64 -Dvenus=true -Dvideo=true -Dtests=false
+  meson setup virgl-build virglrenderer --buildtype=release --prefix=/ucrt64 -Dvenus=false -Dvideo=false -Dtests=false
   ninja -C virgl-build -j 16; meson install -C virgl-build
 fi
 mkdir -p qemu-build; cd qemu-build
