@@ -1,5 +1,6 @@
-"""The single exe on a PC that never had Microman: it unpacks itself, makes a
-VM and starts it. Then the same VM with the exe that is given to people.
+"""The single exe on a PC that never had Microman: it unpacks its engine, makes a
+VM and starts it. Then the same VM with the exe that is given to people. Debian
+itself is not in the exe, so the one of the build folder is put beside it.
 
     MICROMAN_APP=packed-test-build.exe python tests/package.py RELEASE.exe
 """
@@ -9,6 +10,9 @@ from window import *
 release = os.path.abspath(sys.argv[1])
 data = tempfile.mkdtemp(prefix="mm-")
 images = os.path.normpath(data + "/Systems")
+os.makedirs(images), os.link(test_system() + "/debian-13-test.qcow2", images + "/debian-13-test.qcow2")
+with open(images + "/images.json", "w") as f:
+    json.dump({"debian-13": {"file": "debian-13-test.qcow2", "made": "2026-12-23"}}, f)
 w = Window(data=data, shots="package", settings={"image_folder": images})
 vm = None
 try:
