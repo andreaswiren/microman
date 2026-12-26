@@ -77,6 +77,8 @@ DISK[:32] = b"QFI\xfb" + bytes([0, 0, 0, 3]) + bytes(12) + bytes([0, 0, 0, 16]) 
 
 
 def place(app, name):
+    if group := {"Apps": "Settings", "Templates": "Settings", "ISO files": "Settings", "Activity": "Networks", "Program access": "Networks"}.get(name):
+        app.do(f'click label:"Go to {group}"', "wait 400")
     app.do(f'click label:"Go to {name}"', "wait 500")
 
 
@@ -189,7 +191,7 @@ def passkeys(exe, shots):
         user32.PostMessageW(hidden, 0x2B1, 7, 0), app.do("wait 400")
         check("locking Windows locks it", has(app, f"Unlock {VM}"))
         app.do(f'click label:"Unlock {VM}"', "wait 600"), place(app, VM)
-        app.do('click label:"Remove protection"', "wait 600")
+        app.do('click label:"Remove protection"', "wait 700", 'type "4821"', "wait 200", 'click label:"Confirm Remove protection"', "wait 700")
         check("the passkey can be removed", until(lambda: not os.path.exists(vault(app))) and has(app, "Protect with a passkey"))
     finally:
         app.p.kill()
@@ -271,7 +273,7 @@ def disks(exe, shots):
         check("the old one does not open it", has(app, "Unlock CAD"))
         app.do('click label:"Recovery key"', "key ctrl-a"), enter(code.lower().replace("-", " "))
         check("the new one does, after a restart", not has(app, "Unlock CAD") and has(app, "Lock now"))
-        app.do('click label:"Remove protection"', "wait 600"), enter("2468")
+        app.do('click label:"Remove protection"', "wait 700", 'type "4821"', "wait 200", 'click label:"Confirm Remove protection"', "wait 700"), enter("2468")
         check("removing the protection decrypts the disk", until(lambda: not encrypted()) and open(disk, "rb").read() == image)
         check("and only then deletes its keys", until(lambda: not os.path.exists(vault(app, "CAD"))) and os.path.exists(disk))
     finally:

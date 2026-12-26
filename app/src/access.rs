@@ -13,6 +13,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::sure::sure;
 use crate::ask::{self, Answer, Question as Asked};
 use crate::look::{card, row, tall};
 use crate::mcp::{self, Grant, Question, RIGHTS, Refusal, Right, Target, Wants};
@@ -325,9 +326,13 @@ impl Microman {
                     // Its end stays unless another is chosen.
                     this.access.form.iter_mut().for_each(|f| f.hours = -1);
                 })))
-                .child(Button::new(SharedString::from(format!("delete-pass-{}", p.id))).icon(icon("trash")).small().ghost().tooltip("Delete. It stops working at once").accessibility_label(format!("Delete {}", p.name)).on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings.passes.retain(|p| p.id != delete);
-                    this.save_settings(cx);
+                .child(Button::new(SharedString::from(format!("delete-pass-{}", p.id))).icon(icon("trash")).small().ghost().tooltip("Delete. It stops working at once").accessibility_label(format!("Delete {}", p.name)).on_click(cx.listener(move |_, _, window, cx| {
+                    let delete = delete.clone();
+                    sure(cx.entity(), "Delete this credential for programs?".into(), "The program that uses it is shut out at once.", "Delete credential", window, cx, move |this, _, cx| {
+                        this.settings.passes.retain(|p| p.id != delete);
+                        this.save_settings(cx);
+                        cx.notify();
+                    });
                 })))
         }).collect();
         let log: Vec<_> = a.log.iter().take(50).map(|e| {

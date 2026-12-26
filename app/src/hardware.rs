@@ -9,6 +9,7 @@ use gpui_kit::*;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
 
+use crate::sure::sure;
 use crate::networks::Pick;
 use crate::sizes::amount;
 use crate::template::{Mode, Vm};
@@ -156,16 +157,25 @@ impl Microman {
                         .accessibility_label(format!("Remove adapter {}", a + 1))
                         .tooltip("Remove adapter")
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.vm_at(i).remove_adapter(a);
-                            match i {
-                                Some(_) => this.vm_login.of(None),
-                                None => {
-                                    let left = this.draft.networks.len();
-                                    this.new_login.removed(a, left, window, cx);
-                                }
-                            }
-                            this.networks.choosing = None;
-                            this.check(cx);
+                            // A VM that is not made yet has nothing to lose.
+                            let Some(at) = i else {
+                                this.draft.remove_adapter(a);
+                                let left = this.draft.networks.len();
+                                this.new_login.removed(a, left, window, cx);
+                                this.networks.choosing = None;
+                                return this.check(cx);
+                            };
+                            let name = this.machines[at].vm.name.clone();
+                            sure(cx.entity(), format!("Remove adapter {} from {name}?", a + 1), "Its network and addresses are lost.", "Remove adapter", window, cx, move |this, _, cx| {
+                                // The list of VMs may have changed meanwhile.
+                                this.change(&name, cx, |m| {
+                                    if a < m.vm.networks.len() {
+                                        m.vm.remove_adapter(a);
+                                    }
+                                });
+                                this.vm_login.of(None);
+                                this.networks.choosing = None;
+                            });
                         })),
                 ));
             let list = open.then(|| {

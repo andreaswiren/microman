@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+use crate::sure::sure;
 use crate::files::{self, Entry, Listing, Rules, Shape};
 use crate::machines::size;
 use crate::transfer::{self, Progress};
@@ -574,14 +575,9 @@ impl Microman {
             Place::Pc => "It goes to the Recycle Bin.",
             _ => "It goes to the VM's trash.",
         };
-        let (app, place) = (cx.entity(), place.clone());
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (app, place, paths) = (app.clone(), place.clone(), paths.clone());
-            alert.title(format!("Delete {what}?")).description(text).confirm().ok_text("Delete").ok_variant(ButtonVariant::Danger).on_ok(move |_, _, cx| {
-                let q = json!({ "op": "delete", "paths": paths, "forever": !trash });
-                app.update(cx, |this, cx| this.change_files(&place, "Deleting", q, cx));
-                true
-            })
+        let place = place.clone();
+        sure(cx.entity(), format!("Delete {what}?"), text, "Delete", window, cx, move |this, _, cx| {
+            this.change_files(&place, "Deleting", json!({ "op": "delete", "paths": paths, "forever": !trash }), cx);
         });
     }
 

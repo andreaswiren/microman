@@ -15,6 +15,9 @@ from screens import App
 SHOTS = ROOT + "/build/shots"
 
 
+GROUPS = {"Apps": "Settings", "Templates": "Settings", "ISO files": "Settings", "Activity": "Networks", "Program access": "Networks"}
+
+
 class Window(App):
     def __init__(self, data=None, shots="window", settings=None, **more):
         self.own = data is None
@@ -31,7 +34,13 @@ class Window(App):
 
     def click(self, *labels, wait=400):
         for l in labels:
+            if l.startswith("Go to ") and (group := GROUPS.get(l[6:])):
+                self.do(f'click label:"Go to {group}"', "wait 400")
             self.do(f'click label:"{l}"', f"wait {wait}")
+
+    def sure(self, yes, wait=900):
+        """Types the code that is asked for before something is removed."""
+        self.do('type "4821"', "wait 200", f'click label:"Confirm {yes}"', f"wait {wait}")
 
     def terminal(self):
         """The last lines in the terminal that shows."""
@@ -45,7 +54,7 @@ class Window(App):
 
     def row(self, n):
         """The nth VM in the list on the left."""
-        self.do(f"click 70 {209 + 34 * n}", "wait 400")
+        self.do(f"click 70 {254 + 38 * n}", "wait 400")
 
     def folder(self, name):
         return f"{self.data}/VMs/{name}"
@@ -135,9 +144,9 @@ def life():
         w.click("Hardware")
         w.shot("hardware-running")
         w.click("Copying and sharing"), w.shot("sharing")
-        w.click("Summary"), w.do("click 70 129", "wait 3000")
+        w.click("Summary"), w.click("Go to Workspace", wait=3000)
         w.shot("workspace")
-        w.do("click 70 95", "wait 800")
+        w.click("Go to Overview", wait=800)
         w.shot("overview")
         before = w.has("Fill the page with PAW test")
         w.do("click 390 230", "wait 1500"), w.shot("large")
@@ -165,7 +174,7 @@ def life():
         w.click("Summary")
         w.shot("snapshots")
         w.click(f"Go back to Today {os.path.basename(kept[0])[11:13]}:{os.path.basename(kept[0])[13:15]}", wait=800), w.shot("go-back")
-        w.click("Go back", wait=2500)
+        w.sure("Go back", 2500)
         w.click("Start", wait=300)
         vm = w.inside("PAW test").until("running")
         check("going back brings the old files back", vm.run("cat ~/note") == "first", vm.run("cat ~/note"))
@@ -218,7 +227,7 @@ def copies():
     w = Window(data=data, shots="copies")
     try:
         w.row(0)
-        w.do("click 70 209 right", "wait 500"), w.shot("menu")
+        w.do("click 70 254 right", "wait 500"), w.shot("menu")
         w.click("Make master template", wait=700)
         check("a VM becomes a master", w.saved("Base")["vm"]["master"])
         w.click("Go to Templates"), w.shot("masters")
@@ -246,8 +255,10 @@ def copies():
         check("with its files", vm.run("cat ~/note") == "from master\nmine")
         vm.ask("shutdown")
         until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40), w.do("wait 800")
-        w.do("click 70 243 right", "wait 500"), w.click("Delete VM", wait=800), w.shot("delete")
-        w.click("Delete VM", wait=1500)
+        w.do("click 70 292 right", "wait 500"), w.click("Delete VM", wait=800), w.shot("delete")
+        w.click("Confirm Delete VM")
+        check("nothing is deleted without the code", os.path.exists(w.folder("PAW test")) or bool(os.listdir(w.data + "/VMs")))
+        w.sure("Delete VM", 1500)
         check("a VM is deleted", not os.path.exists(w.folder("Base clone restored")) and os.path.exists(w.disk("Base clone")))
         w.shot("end")
     finally:
@@ -279,7 +290,7 @@ def tpm():
     w = Window(data=data, shots="tpm")
     try:
         check("it is kept in the VM's folder, not encrypted yet", head(chip("Chip")) == b"TPM 2.0 plain 1\n")
-        w.row(0), w.do("click 70 209 right", "wait 500"), w.click("Take snapshot", wait=1500)
+        w.row(0), w.do("click 70 254 right", "wait 500"), w.click("Take snapshot", wait=1500)
         kept = glob.glob(w.folder("Chip") + "/snapshots/*.tpm")
         check("a snapshot has the TPM too", len(kept) == 1 and open(kept[0], "rb").read() == open(chip("Chip"), "rb").read(), kept)
         w.click("Hardware", wait=500), w.shot("hardware"), w.click("Summary", wait=500)
@@ -293,7 +304,7 @@ def tpm():
         with zipfile.ZipFile(glob.glob(w.data + "/Backups/*.zip")[0]) as z:
             check("with the TPM, encrypted", z.read("tpm.bin")[:16] == b"TPM 2.0 locked 1", z.namelist())
         os.remove(chip("Chip"))
-        w.click("Go back to " + "Today {}:{}".format(*re.match(r"\S+ (\d\d)(\d\d)", os.path.basename(kept[0])).groups()), wait=800), w.click("Go back", wait=2500)
+        w.click("Go back to " + "Today {}:{}".format(*re.match(r"\S+ (\d\d)(\d\d)", os.path.basename(kept[0])).groups()), wait=800), w.sure("Go back", 2500)
         check("going back brings the TPM back", until(lambda: os.path.exists(chip("Chip")) and head(chip("Chip")) == b"TPM 2.0 locked 1"))
         w.click("Restore", wait=500)
         check("it is restored with the VM", until(lambda: os.path.exists(chip("Chip restored")), 60))
@@ -335,8 +346,8 @@ def background():
         w.shot("unlocked")
         check("the PIN opens it while it runs", not w.has("Unlock Safe") and w.has("Open Safe"))
         w.row(0), w.shot("page")
-        w.do("click 70 209 right", "wait 500"), w.click("Turn off at once", wait=700), w.shot("turn-off")
-        w.click("Turn off")
+        w.do("click 70 254 right", "wait 500"), w.click("Turn off at once", wait=700), w.shot("turn-off")
+        w.sure("Turn off", 1500)
         check("it can be turned off at once", until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 20))
         w.do("wait 1000"), w.click("Start", wait=300)
         vm = w.inside("Safe").until("running")
@@ -389,7 +400,7 @@ def files():
         menu("long.txt", "Rename"), w.do("key ctrl-a", 'type "Ny lång.txt"', "key enter", "wait 1200")
         menu("Papers", "New folder"), w.do('type "Made here"', "key enter", "wait 1200"), w.shot("after")
         check("renamed, and a folder made", vm.run("cd ~/Papers; ls") == "Made here\nNy lång.txt\nOld\nlist.txt", vm.run("cd ~/Papers; ls"))
-        menu("Ny lång.txt", "Delete"), w.shot("delete"), w.click("Delete", wait=1500)
+        menu("Ny lång.txt", "Delete"), w.shot("delete"), w.sure("Delete", 1500)
         check("deleted files go to the VM's trash", vm.run("ls ~/.local/share/Trash/files; ls ~/Papers | wc -l").split("\n") == ["Ny lång.txt", "3"], vm.run("ls ~/.local/share/Trash/files"))
         choose(pc + "/Från Windows"), menu("Papers", "Upload a folder here")
         same = lambda: vm.run("cd ~/Papers/Från* 2>/dev/null && sha256sum stor.bin | cut -c1-64; ls -d Tom")
@@ -508,7 +519,7 @@ def split():
         w.do("key ctrl-0", "wait 300")
         check("the usual size again", w.has("Letters 13"))
         enter("Write-Host -ForegroundColor Red red; Write-Host -ForegroundColor Green green; Write-Host -ForegroundColor Cyan cyan")
-        w.click("Go to Settings", wait=500), w.shot("settings")
+        w.click("Go to Settings", wait=500), w.shot("settings"), w.do("scroll 850 300 0 -430", "wait 300")
         for name in ("Black", "Dracula", "VS Code Dark"):
             w.click(f"Terminal colours {name}", wait=500), w.shot("colours-" + name.replace(" ", "-"))
         check("the colours are kept", kept("terminal_theme") == "VS Code Dark", kept("terminal_theme"))
@@ -526,6 +537,52 @@ def split():
         check("and back in the panel", len(wins()) == 1 and (says("back-second") or says("back-third", 2)), w.terminal()), w.shot("back")
         w.do("key ctrl-shift-w", "wait 500", "key ctrl-shift-w", "wait 500")
         check("closing the last closes the tab", w.has("Open PowerShell"))
+    finally:
+        w.close(), clear(w.data)
+
+
+def places():
+    """Folders on the left side, dragging into them, removing them, and the search."""
+    remote = lambda id, name, kind, host: {"id": id, "name": name, "kind": kind, "host": host, "port": 22, "user": "anna"}
+    w = Window(shots="places", settings={"connections": [remote("1", "Web server", "ssh", "web.example.com"), remote("2", "Office PC", "rdp", "office.example.com"), remote("3", "Mail server", "ssh", "mail.example.com")]})
+    kept = lambda: json.load(open(w.data + "/settings.json", encoding="utf8"))
+    ids = lambda: {f["name"]: f["id"] for f in kept()["folders"]}
+    try:
+        for name in ("Contoso", "Fabrikam"):
+            w.click("Add folder", wait=600), w.do(f'type "{name}"', "wait 200"), w.click("Save folder", wait=500)
+        check("folders are made", sorted(ids()) == ["Contoso", "Fabrikam"], ids())
+        drag = lambda a, b: w.do(f'drag label:"{a}" label:"{b}" steps=8 duration=300', "wait 500")
+        drag("Go to Web server", "Folder Contoso"), drag("Go to Office PC", "Folder Contoso"), w.shot("dragged")
+        check("dragged into a folder", kept()["placed"] == {"remote:1": ids()["Contoso"], "remote:2": ids()["Contoso"]}, kept()["placed"])
+        drag("Folder Fabrikam", "Folder Contoso"), drag("Go to Mail server", "Folder Fabrikam"), w.shot("nested")
+        inside = {f["name"]: f["parent"] for f in kept()["folders"]}
+        check("a folder in a folder", inside == {"Contoso": "", "Fabrikam": ids()["Contoso"]}, inside)
+        drag("Folder Contoso", "Folder Fabrikam")
+        check("but not in itself", {f["name"]: f["parent"] for f in kept()["folders"]} == inside)
+        drag("Go to Web server", "New SSH connection")
+        check("dragged out again", "remote:1" not in kept()["placed"], kept()["placed"])
+        w.do('click label:"Folder Fabrikam" right', "wait 500"), w.shot("menu"), w.click("Rename folder", wait=600)
+        w.do("key ctrl-a", 'type "Northwind"', "wait 200", "key enter", "wait 500")
+        check("renamed", "Northwind" in ids(), ids())
+        w.click("Folder Contoso")
+        check("folded in", not w.has("Go to Office PC") and w.has("Go to Web server"))
+        search = lambda text: w.do('click label:"Search everything"', "key ctrl-a", f'type "{text}"', "wait 400")
+        search("office"), w.shot("search")
+        check("a remote desktop is found, also in a closed folder", w.has("Found Office PC"))
+        search("contoso")
+        check("and by the folder's name", w.has("Found Office PC") and w.has("Found Mail server") and not w.has("Found Web server"))
+        search("backups kept"), w.shot("search-setting"), w.do("key enter", "wait 700"), w.shot("setting")
+        check("a setting is found, and shown", w.has("Restore defaults") and not w.has("Found Backups kept per VM"))
+        search("zzz"), w.do("key ctrl-a", "key backspace", "wait 300")
+        w.click("Folder Contoso"), w.do('click label:"Folder Contoso" right', "wait 500"), w.click("Remove folder", wait=600)
+        w.click("Confirm Remove folder")
+        check("not removed without the code", "Contoso" in ids())
+        w.do('type "4820"', "wait 200"), w.shot("remove"), w.click("Confirm Remove folder")
+        check("nor with a wrong one", "Contoso" in ids())
+        w.do("key ctrl-a"), w.sure("Remove folder"), w.shot("removed")
+        now = kept()
+        check("removed, and what was in it is kept", list(ids()) == ["Northwind"] and len(now["connections"]) == 3 and now["folders"][0]["parent"] == "" and now["placed"] == {"remote:3": ids()["Northwind"]}, now["placed"])
+        check("all still there", all(w.has(f"Go to {n}") for n in ("Web server", "Office PC", "Mail server")))
     finally:
         w.close(), clear(w.data)
 
@@ -691,15 +748,15 @@ def update():
     w = Window(shots="update", MICROMAN_TEST_RELEASES=f"http://127.0.0.1:{server.server_port}/latest")
     try:
         w.do("wait 6500"), w.click("Go to Settings")
-        check("the same version is not offered", not w.has("Update to 0.1.0"))
-        page["tag"] = "v0.1.0"
+        check("the same version is not offered", not w.has("Update to 9.0.0"))
+        page["tag"] = "v9.0.0"
         w.click("Check now")  # Only scrolls to it.
         w.click("Check now", wait=1500), w.shot("offered")
-        check("a newer one is offered", w.has("Update to 0.1.0"))
-        w.click("Update to 0.1.0", wait=700), w.shot("question"), w.click("Update and restart", wait=3000), w.shot("damaged")
+        check("a newer one is offered", w.has("Update to 9.0.0"))
+        w.click("Update to 9.0.0", wait=700), w.shot("question"), w.click("Update and restart", wait=3000), w.shot("damaged")
         check("a damaged download changes nothing", w.p.poll() is None and open(APP, "rb").read() == old and os.listdir(box) == ["microman.exe"], os.listdir(box))
         page["sum"] = hashlib.sha256(new).hexdigest()
-        w.click("Check now", wait=1500), w.click("Update to 0.1.0", wait=700)
+        w.click("Check now", wait=1500), w.click("Update to 9.0.0", wait=700)
         w.p.stdin.write('click label:"Update and restart"\n'), w.p.stdin.flush()
         check("the old one ends", until(lambda: w.p.poll() is not None, 25))
         check("the new one is in its place", open(APP, "rb").read() == new)
@@ -825,7 +882,7 @@ def notes():
         check("they lock with the store", not w.has("Note Shopping") and w.has("Unlock the credential store"))
         w.click("Unlock the credential store", wait=600), w.do('type "2468"', "key enter", "wait 1800"), w.click("Note Installing the PAW", wait=1200), w.shot("again")
         check("and are all there afterwards", said("# Steps  First **back up** all.  - one - two     - deeper - [x] check this") and "![Screenshot " in text())
-        w.click("Delete note", wait=700), w.do('click label:"Delete note" nth=1', "wait 900")
+        w.click("Delete note", wait=700), w.sure("Delete note")
         check("a note goes with its files", len(files()) == 2, files())
         w.shot("deleted")
     finally:
@@ -918,7 +975,7 @@ def programs():
         check("it shuts the VM down", tool("shut_down_vm")[0] and until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40))
         w.click("Use Test robot")
         check("a paused one opens nothing", send("ping") == {"code": 401})
-        w.click("Use Test robot", "Delete Test robot")
+        w.click("Use Test robot", "Delete Test robot"), w.sure("Delete credential")
         check("nor does a deleted one", send("ping") == {"code": 401})
     finally:
         w.close(), clear(w.data), clear(box)
@@ -933,10 +990,12 @@ def apps():
         w.click("Go to Apps", wait=600), w.shot("list")
         w.do('click label:"Search apps, packages or sources"', 'type "vpn"', "wait 300"), w.shot("search")
         check("the list is searched", w.has("App OpenVPN") and not w.has("App LibreOffice"))
-        w.do("key ctrl-a", "key backspace", "wait 200"), w.click("App Google Chrome"), w.shot("chrome")
+        w.do("key ctrl-a", "key backspace", "wait 200"), w.click("Category Browsers"), w.shot("category")
+        check("a category shows its apps", w.has("App Firefox ESR") and not w.has("App LibreOffice"))
+        w.click("Category All apps"), w.click("App Google Chrome"), w.shot("chrome")
         w.click("Edit app"), field("Setup commands", "google-chrome --version"), w.shot("edit"), w.click("Save app", wait=700), w.shot("changed")
         check("a change is kept", [(a["id"], a["setup"]) for a in own()] == [("chrome", "google-chrome --version")], own())
-        w.click("Undo my changes to the app", wait=600)
+        w.click("Undo my changes to the app", wait=600), w.sure("Undo changes")
         check("and can be undone", own() == [])
         w.click("All apps", "New app")
         field("Name", "Zed editor"), field("Packages", "Zed!"), w.do("wait 200"), w.shot("wrong")
@@ -1000,7 +1059,7 @@ def templates():
         check("which is in the list, beside the example", w.has("Template Customers") and w.has("Example PAW per customer"))
         open(folder + "/Wrong.hcl", "w").write("vm {")
         w.click("Go to Overview", "Go to Templates", wait=600), w.click("Template Wrong", wait=500), w.shot("mistake")
-        w.click("Delete template", wait=1200)
+        w.click("Delete template", wait=700), w.sure("Delete template", 1200)
         check("a file is deleted", os.listdir(folder) == ["Customers.hcl"], os.listdir(folder))
         w.click("New template", wait=500), w.click("All templates", wait=500), w.shot("unsaved")
         check("one that is not saved stays in the list", w.has("Template New template"))
@@ -1128,7 +1187,7 @@ def isos():
         check("a wrong address is not taken", "debian" not in own())
         typed("ISO address", "https://127.0.0.1:1/debian-*.iso"), w.click("Save ISO source", wait=1500), w.shot("changed")
         check("an address can be changed", own()["debian"]["address"] == "https://127.0.0.1:1/debian-*.iso")
-        w.click("Change Debian", "Restore the original", wait=500)
+        w.click("Change Debian", "Restore the original", wait=500), w.sure("Restore source")
         check("and the original restored", "debian" not in own())
         w.click("Add a source"), typed("Source name", "My system"), typed("ISO address", "https://127.0.0.1:1/my-*.iso"), w.click("Windows", "Save ISO source", wait=700)
         check("own sources can be added", own()["my-system"]["os"] == "windows", own())
@@ -1203,7 +1262,7 @@ def two():
         [v.stop() for v in vms.values()], clear(data)
 
 
-PARTS = {"update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh}
+PARTS = {"update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

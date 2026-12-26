@@ -6,6 +6,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use crate::sure::sure;
 use crate::credentials::{Credential, STORE};
 use crate::look::{card, row, value};
 use crate::ssh::{self, Connection, Kind};
@@ -152,32 +153,28 @@ impl Microman {
     }
 
     fn ask_delete_connection(id: String, name: String, app: Entity<Self>, window: &mut Window, cx: &mut App) {
-        window.defer(cx, move |window, cx| {
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let (app, id) = (app.clone(), id.clone());
-                alert.title(format!("Delete {name}?")).description("The credential it uses stays in the store.").confirm().ok_text("Delete connection").on_ok(move |_, _, cx| {
-                    app.update(cx, |this, cx| {
-                        this.disconnect_remote(&id, cx);
-                        this.settings.connections.retain(|c| c.id != id);
-                        this.save_settings(cx);
-                        if matches!(this.page, Page::Ssh(_)) {
-                            this.go(Page::Overview, cx);
-                        }
-                        cx.notify();
-                    });
-                    true
-                })
-            });
+        sure(app, format!("Delete {name}?"), "The credential it uses stays in the store.", "Delete connection", window, cx, move |this, _, cx| {
+            this.disconnect_remote(&id, cx);
+            this.settings.connections.retain(|c| c.id != id);
+            this.settings.placed.remove(&crate::places::remote_key(&id));
+            this.save_settings(cx);
+            if matches!(this.page, Page::Ssh(_)) {
+                this.go(Page::Overview, cx);
+            }
+            cx.notify();
         });
     }
 
     pub fn connection_menu(&self, n: usize, cx: &Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let (app, c) = (cx.entity(), self.settings.connections[n].clone());
-        move |menu, _, _| {
+        let mover = self.move_menu(crate::places::remote_key(&c.id), cx);
+        move |menu, window, cx| {
             let (one, two, three) = (app.clone(), app.clone(), app.clone());
             let (id, edit, delete) = (c.id.clone(), c.clone(), c.clone());
-            menu.item(PopupMenuItem::new("Connect").icon(icon("plug")).on_click(move |_, window, cx| one.update(cx, |this, cx| this.connect(&id, window, cx))))
-                .item(PopupMenuItem::new("Edit").icon(icon("pencil")).on_click(move |_, window, cx| two.update(cx, |this, cx| this.edit_connection(edit.clone(), window, cx))))
+            let menu = menu
+                .item(PopupMenuItem::new("Connect").icon(icon("plug")).on_click(move |_, window, cx| one.update(cx, |this, cx| this.connect(&id, window, cx))))
+                .item(PopupMenuItem::new("Edit").icon(icon("pencil")).on_click(move |_, window, cx| two.update(cx, |this, cx| this.edit_connection(edit.clone(), window, cx))));
+            mover(menu, window, cx)
                 .item(PopupMenuItem::separator())
                 .item(PopupMenuItem::new("Delete").icon(icon("trash")).danger().on_click(move |_, window, cx| Self::ask_delete_connection(delete.id.clone(), delete.name.clone(), three.clone(), window, cx)))
         }
@@ -245,12 +242,8 @@ impl Microman {
         }
         let known = match c.host_key.is_empty() {
             true => row("shield", "Server key", "Asked for the first time || You are asked to accept it the first time you connect", &t),
-            false => row("shield-check", "Server key", format!("{}\nIf the server ever shows another key, the connection is refused.", ssh::fingerprint(&c.host_key)), &t).child(Button::new("forget-key").label("Forget its key").small().on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(c) = this.settings.connections.get_mut(n) {
-                    c.host_key.clear();
-                }
-                this.save_settings(cx);
-                cx.notify();
+            false => row("shield-check", "Server key", format!("{}\nIf the server ever shows another key, the connection is refused.", ssh::fingerprint(&c.host_key)), &t).child(Button::new("forget-key").label("Forget its key").small().on_click(cx.listener(move |_, _, window, cx| {
+                sure(cx.entity(), "Forget the server's key?".into(), "The next connection asks you to accept a new one. Compare that one with what the server's owner gives you.", "Forget its key", window, cx, move |this, _, cx| this.change_connection(n, cx, |c| c.host_key.clear()));
             }))),
         };
         let body = v_flex()

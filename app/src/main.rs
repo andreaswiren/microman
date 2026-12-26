@@ -47,6 +47,7 @@ mod overview;
 mod pages;
 mod passkey;
 mod pin;
+mod places;
 mod recovery;
 mod performance;
 mod release;
@@ -61,6 +62,7 @@ mod ssh;
 mod ssh_server;
 mod sshview;
 mod store;
+mod sure;
 mod screen;
 mod secret;
 mod settings;
@@ -84,9 +86,9 @@ mod typing;
 mod wizard;
 mod writer;
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::input::{EditorState, InputEvent, InputState};
+use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
@@ -123,8 +125,19 @@ enum Page {
     Help(usize),
 }
 
+/// Pages that share one row on the left. They have a menu of their own beside them.
+const GROUPS: [(&str, &[(&str, &str, Page)]); 2] = [
+    ("Networks", &[("Networks", "network", Page::Networks), ("Activity", "activity", Page::Activity), ("Program access", "bot", Page::Programs)]),
+    ("Settings", &[("General", "settings", Page::Settings), ("Apps", "package", Page::Apps), ("Templates", "braces", Page::Templates), ("ISO files", "disc-3", Page::Isos)]),
+];
+
 struct Microman {
     page: Page,
+    /// The window is narrow: menus on a page show icons, and lists fewer columns.
+    slim: bool,
+    /// What is typed above the menu on the left.
+    search: Entity<InputState>,
+    settings_scroll: ScrollHandle,
     library: Library,
     machines: Vec<Machine>,
     /// What the VMs' traffic logs say, newest first.
@@ -253,6 +266,8 @@ impl Microman {
         let library = settings.library();
         let (options, follow) = apps::option_fields(&library, window, cx);
         _changes.extend(follow);
+        let (search, follow_search) = Self::search_box(window, cx);
+        follow_search.detach();
         let (apps, follow) = apps::Apps::new(window, cx);
         _changes.push(follow);
         let (sizes, follow) = sizes::Form::new(window, cx);
@@ -286,6 +301,9 @@ impl Microman {
             vm_login,
             new_secret: None,
             page: Page::Overview,
+            slim: false,
+            search,
+            settings_scroll: ScrollHandle::new(),
             library,
             machines: vec![],
             events: vec![],
@@ -521,37 +539,12 @@ impl Microman {
     }
 
     fn ask_delete(name: String, app: Entity<Self>, window: &mut Window, cx: &mut App) {
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (app, name) = (app.clone(), name.clone());
-            alert
-                .title(format!("Delete {name}?"))
-                .description("Its disk and snapshots are deleted too. This cannot be undone.")
-                .confirm()
-                .ok_text("Delete VM")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    app.update(cx, |this, cx| this.delete(&name, cx));
-                    true
-                })
-        });
+        sure::sure(app, format!("Delete {name}?"), "Its disk and snapshots are deleted too. This cannot be undone.", "Delete VM", window, cx, move |this, _, cx| this.delete(&name, cx));
     }
 
     fn ask_kill(name: String, app: Entity<Self>, window: &mut Window, cx: &mut App) {
-        window.defer(cx, move |window, cx| {
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let (app, name) = (app.clone(), name.clone());
-                alert
-                    .title(format!("Turn off {name} at once?"))
-                    .description("Like pulling the plug: what is not saved in it is lost. Use this only if it no longer answers.")
-                    .confirm()
-                    .ok_text("Turn off")
-                    .ok_variant(ButtonVariant::Danger)
-                    .on_ok(move |_, _, cx| {
-                        app.update(cx, |this, cx| this.ask_vm(&name, json!({ "op": "kill" }), cx));
-                        true
-                    })
-            });
-        });
+        let text = "Like pulling the plug: what is not saved in it is lost. Use this only if it no longer answers.";
+        sure::sure(app, format!("Turn off {name} at once?"), text, "Turn off", window, cx, move |this, _, cx| this.ask_vm(&name, json!({ "op": "kill" }), cx));
     }
 
     /// The right-click menu of a VM.
@@ -561,7 +554,8 @@ impl Microman {
         let (vm, running, used) = (m.vm.clone(), m.running, !self.clones(&m.vm.name).is_empty());
         let (busy, ready, paused) = (!m.busy.is_empty(), m.ready() && m.status.task.is_empty(), m.status.state == runner::State::Paused);
         let (locked, protected) = (self.locked(&vm.name), self.locks.protected(&vm.name));
-        move |menu, _, _| {
+        let (mover, master) = (self.move_menu(places::vm_key(&vm.name), cx), vm.master);
+        move |menu, window, cx| {
             let item = |label: &str, image: &str, f: fn(&mut Self, &Vm, &mut Window, &mut Context<Self>)| {
                 let (app, vm) = (app.clone(), vm.clone());
                 PopupMenuItem::new(label.to_owned())
@@ -569,7 +563,8 @@ impl Microman {
                     .on_click(move |_, window, cx| app.update(cx, |this, cx| f(this, &vm, window, cx)))
             };
             if locked {
-                return menu.item(item("Unlock", "key-round", |this, vm, window, cx| this.unlock(&vm.name, window, cx)));
+                let menu = menu.item(item("Unlock", "key-round", |this, vm, window, cx| this.unlock(&vm.name, window, cx)));
+                return if master { menu } else { mover(menu, window, cx) };
             }
             let (delete, name) = (app.clone(), vm.name.clone());
             let delete = PopupMenuItem::new("Delete VM")
@@ -609,23 +604,32 @@ impl Microman {
                 item("Open in own window", "square-arrow-out-up-right", |this, vm, _, cx| this.pop_out(vm.name.clone(), cx))
                     .disabled(!running),
             );
-            let hardware = |label: &str| item(label, "cpu", |this, vm, _, cx| this.open_tab(&vm.name, 2, cx));
-            menu.item(item("Performance", "chart-line", |this, vm, _, cx| this.open_tab(&vm.name, 1, cx)).disabled(!running))
-                .item(hardware("Hardware"))
+            let menu = menu
+                .item(item("Terminal", "square-terminal", |this, vm, _, cx| this.open_vm_terminal(&vm.name, cx)).disabled(vm.is_iso()))
+                .item(item("Update", "refresh-cw", |this, vm, _, cx| this.ask_vm(&vm.name, json!({ "op": "update" }), cx)).disabled(!ready))
                 .item(PopupMenuItem::separator())
                 .item(back_up)
                 .item(item("Take snapshot", "camera", |this, vm, _, cx| this.snapshot(&vm.name, cx)).disabled(running || busy))
-                .item(item("Update", "refresh-cw", |this, vm, _, cx| this.ask_vm(&vm.name, json!({ "op": "update" }), cx)).disabled(!ready))
-                .item(item("Apps", "package", |this, vm, _, cx| this.open_tab(&vm.name, 3, cx)).disabled(vm.is_iso()))
-                .item(item("Terminal", "square-terminal", |this, vm, _, cx| this.open_vm_terminal(&vm.name, cx)).disabled(vm.is_iso()))
-                .item(item("Copying and sharing", "clipboard", |this, vm, _, cx| this.open_tab(&vm.name, 4, cx)).disabled(vm.is_iso()))
-                .item(item("Login and setup", "user-round", |this, vm, _, cx| this.open_tab(&vm.name, 5, cx)))
-                .item(PopupMenuItem::separator())
-                .item(item("Allow-list", "shield", |this, vm, _, cx| this.open_allow_list(&vm.name, cx)))
-                .item(PopupMenuItem::separator())
                 .item(item("Clone", "copy-plus", |this, vm, window, cx| this.new_clone(&vm.name, window, cx)).disabled(running || busy))
                 .item(item("Make master template", "layers", |this, vm, _, cx| this.make_master(&vm.name, true, cx)).disabled(running || busy))
                 .item(template)
+                .item(PopupMenuItem::separator());
+            // A menu is cut off when it is higher than 450 pixels, so its pages are in one of their own.
+            let (pages, of) = (app.clone(), vm.clone());
+            let menu = menu.submenu_with_icon(Some(icon("settings-2")), "Settings of the VM", window, cx, move |menu, _, _| {
+                let open = |label: &str, image: &str, tab: usize| {
+                    let (app, name) = (pages.clone(), of.name.clone());
+                    PopupMenuItem::new(label.to_owned()).icon(icon(image)).on_click(move |_, _, cx| app.update(cx, |this, cx| this.open_tab(&name, tab, cx)))
+                };
+                let (app, name) = (pages.clone(), of.name.clone());
+                menu.item(open("Performance", "chart-line", 1).disabled(!running))
+                    .item(open("Hardware", "cpu", 2))
+                    .item(open("Apps", "package", 3).disabled(of.is_iso()))
+                    .item(open("Copying and sharing", "clipboard", 4).disabled(of.is_iso()))
+                    .item(open("Login and setup", "user-round", 5))
+                    .item(PopupMenuItem::new("Allow-list").icon(icon("shield")).on_click(move |_, _, cx| app.update(cx, |this, cx| this.open_allow_list(&name, cx))))
+            });
+            mover(menu, window, cx)
                 .item(PopupMenuItem::separator())
                 .item(delete)
         }
@@ -633,30 +637,72 @@ impl Microman {
 
     // ---- frame
 
+    /// The group that the page is in, and its place there.
+    fn group(&self) -> Option<(usize, Page)> {
+        let place = match self.page {
+            // A master template is found under Templates.
+            Page::Vm(i) if self.machines[i].vm.master => Page::Templates,
+            Page::Master(_) | Page::Template => Page::Templates,
+            Page::App(_) => Page::Apps,
+            page => page,
+        };
+        GROUPS.iter().position(|(_, pages)| pages.iter().any(|(_, _, p)| *p == place)).map(|n| (n, place))
+    }
+
+    fn group_menu(&self, group: usize, open: Page, cx: &Context<Self>) -> AnyElement {
+        let (t, slim) = (cx.theme().clone(), self.slim);
+        let (title, pages) = GROUPS[group];
+        let rows = pages.iter().map(|&(name, image, page)| {
+            let here = page == open;
+            let row = self
+                .menu_row(name.into(), page, here, slim, cx)
+                .child(icon(image).size_4().text_color(if here { t.primary } else { t.muted_foreground }))
+                .when(!slim, |d| d.child(name));
+            let below = if here && page == Page::Apps && !slim { self.category_rows(&[], cx) } else { vec![] };
+            v_flex().flex_none().gap_0p5().child(row).when(!below.is_empty(), |d| d.child(v_flex().ml_4().pl_2().border_l_1().border_color(t.border).children(below)))
+        });
+        v_flex()
+            .id("group")
+            .flex_none()
+            .w(px(if slim { 52. } else { 236. }))
+            .h_full()
+            .overflow_y_scroll()
+            .p_2()
+            .gap_0p5()
+            .border_r_1()
+            .border_color(t.border)
+            .when(!slim, |d| d.child(div().px_2p5().pt_3().pb_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.muted_foreground).child(title)))
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// A row that opens a page. With only its icon, its name is a tooltip.
+    fn menu_row(&self, id: SharedString, page: Page, here: bool, narrow: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.theme();
+        let tip = id.clone();
+        h_flex()
+            .id(id.clone())
+            .role(Role::Button)
+            .aria_label(id.clone())
+            .relative()
+            .children(seen(format!("Go to {id}")))
+            .h(px(36.))
+            .px_2p5()
+            .gap_3()
+            .text_sm()
+            .rounded(t.radius)
+            .cursor_pointer()
+            .when(narrow, |d| d.px_0().justify_center().tooltip(move |window, cx| tooltip::Tooltip::new(tip.clone()).build(window, cx)))
+            .when(here, |d| d.bg(t.sidebar_accent).text_color(t.sidebar_accent_foreground))
+            .hover(|d| d.bg(t.sidebar_accent))
+            .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme().clone();
         let narrow = self.settings.narrow;
-        let row = |id: SharedString, page: Page, here: bool| {
-            let tip = id.clone();
-            h_flex()
-                .id(id.clone())
-                .role(Role::Button)
-                .aria_label(id.clone())
-                .relative()
-                .children(seen(format!("Go to {id}")))
-                .h(px(36.))
-                .px_2p5()
-                .gap_3()
-                .text_sm()
-                .rounded(t.radius)
-                .cursor_pointer()
-                .when(narrow, |d| d.px_0().justify_center().tooltip(move |window, cx| tooltip::Tooltip::new(tip.clone()).build(window, cx)))
-                .when(here, |d| d.bg(t.sidebar_accent).text_color(t.sidebar_accent_foreground))
-                .hover(|d| d.bg(t.sidebar_accent))
-                .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
-        };
-        let machines = self.machines.iter().enumerate().filter(|(_, m)| !m.vm.master).map(|(i, m)| {
-            row(m.vm.name.clone().into(), Page::Vm(i), self.page == Page::Vm(i))
+        let machine = |(i, m): (usize, &Machine), folder: &str| {
+            let row = self.menu_row(m.vm.name.clone().into(), Page::Vm(i), self.page == Page::Vm(i), narrow, cx)
                 .map(|d| match () {
                     _ if self.locked(&m.vm.name) => d.child(icon("key-round").size_3().ml(px(-2.)).text_color(t.muted_foreground)),
                     _ => d.child(dot(if m.running { t.success } else { t.muted_foreground.opacity(0.4) })),
@@ -665,17 +711,30 @@ impl Microman {
                     // The first letters are enough to tell a few VMs apart.
                     true => d.child(div().text_xs().child(m.vm.name.split_whitespace().last().unwrap_or("?").chars().take(2).collect::<String>())),
                     false => d.child(div().flex_1().truncate().child(m.vm.name.clone())),
-                })
-                .context_menu(self.vm_menu(i, cx))
-        });
-        let connections = |kind: ssh::Kind| -> Vec<_> { self.settings.connections.iter().enumerate().filter(|(_, c)| c.kind == kind).map(|(n, c)| {
+                });
+            let row = self.movable(row, places::vm_key(&m.vm.name), m.vm.name.clone().into(), folder.to_owned(), cx);
+            row.context_menu(self.vm_menu(i, cx)).into_any_element()
+        };
+        let connection = |(n, c): (usize, &ssh::Connection), folder: &str| {
             let on = self.remote(&c.id).is_some();
-            row(c.name.clone().into(), Page::Ssh(n), self.page == Page::Ssh(n))
-                .child(icon(if kind == ssh::Kind::Rdp { "monitor" } else { "server" }).size_3p5().text_color(if on { t.success } else { t.muted_foreground }))
-                .when(!narrow, |d| d.child(div().flex_1().truncate().child(c.name.clone())))
-                .context_menu(self.connection_menu(n, cx))
-        }).collect() };
-        let (servers, desktops) = (connections(ssh::Kind::Ssh), connections(ssh::Kind::Rdp));
+            let row = self
+                .menu_row(c.name.clone().into(), Page::Ssh(n), self.page == Page::Ssh(n), narrow, cx)
+                .child(icon(if c.kind == ssh::Kind::Rdp { "monitor" } else { "server" }).size_3p5().text_color(if on { t.success } else { t.muted_foreground }))
+                .when(!narrow, |d| d.child(div().flex_1().truncate().child(c.name.clone())));
+            let row = self.movable(row, places::remote_key(&c.id), c.name.clone().into(), folder.to_owned(), cx);
+            row.context_menu(self.connection_menu(n, cx)).into_any_element()
+        };
+        let machines = |folder: &str| -> Vec<_> { self.machines.iter().enumerate().filter(|(_, m)| !m.vm.master && self.side_folder(&places::vm_key(&m.vm.name)) == folder).map(|m| machine(m, folder)).collect() };
+        let connections = |kind: ssh::Kind, folder: &str| -> Vec<_> { self.settings.connections.iter().enumerate().filter(|(_, c)| c.kind == kind && self.side_folder(&places::remote_key(&c.id)) == folder).map(|c| connection(c, folder)).collect() };
+        let inside = |folder: &str| {
+            let mut all = machines(folder);
+            all.extend(connections(ssh::Kind::Ssh, folder));
+            all.extend(connections(ssh::Kind::Rdp, folder));
+            all
+        };
+        let folders = self.side_folders("", 0, &inside, cx);
+        let found = self.found_rows(cx).filter(|_| !narrow);
+        let searching = found.is_some();
         let add = |label: &'static str| Button::new(label).icon(icon("plus")).ghost().small().accessibility_label(label).tooltip(label);
         let screens = [
             ("Overview", icon("layout-dashboard"), Page::Overview),
@@ -683,29 +742,23 @@ impl Microman {
         ];
         let places = [
             ("Networks", icon("network"), Page::Networks),
-            ("Activity", icon("activity"), Page::Activity),
             ("Files", icon("folder-tree"), Page::Files),
             ("Notes", icon("notebook-pen"), Page::Notes),
             ("Credentials", icon("vault"), Page::Credentials),
-            ("Program access", icon("bot"), Page::Programs),
-            ("Apps", icon("package"), Page::Apps),
-            ("Templates", icon("braces"), Page::Templates),
-            ("ISO files", icon("disc-3"), Page::Isos),
             ("Settings", icon("settings"), Page::Settings),
             ("Help", icon("circle-question-mark"), Page::Help(0)),
         ];
+        let group = self.group().map(|(n, _)| n);
         let place = |(name, image, page): (&'static str, Icon, Page)| {
-            // A master template is found under Templates.
-            let master = matches!(self.page, Page::Vm(i) if self.machines[i].vm.master) || matches!(self.page, Page::Master(_) | Page::Template);
-            let here = std::mem::discriminant(&self.page) == std::mem::discriminant(&page) || master && page == Page::Templates || matches!(self.page, Page::App(_)) && page == Page::Apps;
-            row(name.into(), page, here).child(image.size_4().text_color(if here { t.primary } else { t.muted_foreground })).when(!narrow, |d| d.child(name))
+            let here = std::mem::discriminant(&self.page) == std::mem::discriminant(&page) || group.is_some_and(|n| GROUPS[n].1[0].2 == page);
+            self.menu_row(name.into(), page, here, narrow, cx).child(image.size_4().text_color(if here { t.primary } else { t.muted_foreground })).when(!narrow, |d| d.child(name))
         };
         let (screens, places) = (screens.map(place), places.map(place));
         let heading = |name: &'static str| {
             h_flex().h(px(32.)).pl_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.muted_foreground).when(narrow, |d| d.pl_0().justify_center()).when(!narrow, |d| d.child(name))
         };
         v_flex()
-            // Keeps "Networks" here apart from "Networks" on a page.
+            // Keeps "Notes" here apart from "Notes" on a page.
             .id("sidebar")
             .w(px(if narrow { 56. } else { 220. }))
             .h_full()
@@ -713,7 +766,15 @@ impl Microman {
             .p_2()
             .gap_1()
             .bg(t.sidebar)
-            .when(!narrow, |d| d.child(heading("Overview")))
+            .map(|d| match narrow {
+                false => d.child(div().relative().children(seen("Search everything")).pb_1().child(Input::new(&self.search).small().cleanable(true).prefix(icon("search").size_4().text_color(t.muted_foreground)))),
+                true => d.child(h_flex().h(px(36.)).justify_center().child(Button::new("search").icon(icon("search")).ghost().small().accessibility_label("Search").tooltip("Search").on_click(cx.listener(|this, _, window, cx| {
+                    this.settings.narrow = false;
+                    this.save_settings(cx);
+                    this.search.update(cx, |s, cx| s.focus(window, cx));
+                    cx.notify();
+                })))),
+            })
             .child(v_flex().gap_0p5().pb_2().children(screens))
             .child(
                 v_flex()
@@ -722,19 +783,25 @@ impl Microman {
                     .min_h_0()
                     .overflow_y_scroll()
                     .gap_0p5()
-                    .child(heading("VMs").flex_none().when(!narrow, |d| d.justify_between()).child(add("New VM").on_click(cx.listener(|this, _, window, cx| {
+                    // Dropped beside the folders: out of them.
+                    .on_drop(cx.listener(|this, moved: &places::Moved, _, cx| this.move_object(&moved.key, "", cx)))
+                    .children(found.unwrap_or_default())
+                    .when(!searching, |d| d
+                    .child(heading("Folders").flex_none().when(!narrow, |d| d.justify_between()).child(self.new_folder_button(cx)))
+                    .children(folders)
+                    .child(heading("VMs").flex_none().mt_3().when(!narrow, |d| d.justify_between()).child(add("New VM").on_click(cx.listener(|this, _, window, cx| {
                         let draft = this.new_vm();
                         this.start_new(draft, String::new(), window, cx);
                     }))))
-                    .children(machines)
+                    .children(machines(""))
                     .child(heading("SSH").flex_none().mt_3().when(!narrow, |d| d.justify_between()).child(
                         add("New SSH connection").on_click(cx.listener(|this, _, window, cx| this.edit_connection(ssh::Connection::default(), window, cx))),
                     ))
-                    .children(servers)
+                    .children(connections(ssh::Kind::Ssh, ""))
                     .child(heading("RDP").flex_none().mt_3().when(!narrow, |d| d.justify_between()).child(
                         add("New remote desktop").on_click(cx.listener(|this, _, window, cx| this.edit_connection(ssh::Connection { kind: ssh::Kind::Rdp, ..Default::default() }, window, cx))),
                     ))
-                    .children(desktops),
+                    .children(connections(ssh::Kind::Rdp, ""))),
             )
             .child(v_flex().gap_0p5().children(places))
             .children(self.update_button(cx).filter(|_| !narrow).map(|b| div().pt_2().child(b.w_full())))
@@ -999,6 +1066,7 @@ impl Render for Microman {
             self.fill_login(window, cx);
             self.fill_sizes(window, cx);
         }
+        self.slim = window.viewport_size().width < px(1200.);
         let content = match self.page {
             _ if !set_up => self.setup_page(cx),
             Page::Vm(i) => self.vm_page(i, cx),
@@ -1021,6 +1089,12 @@ impl Render for Microman {
             Page::App(i) => self.app_page(i, cx),
             Page::Settings => self.settings_page(window, cx),
             Page::Help(i) => self.help_page(i, cx),
+        };
+        let content = match self.group().filter(|_| set_up) {
+            Some((group, open)) => {
+                h_flex().size_full().items_stretch().child(self.group_menu(group, open, cx)).child(div().flex_1().min_w_0().h_full().child(content)).into_any_element()
+            }
+            None => content,
         };
         let t = cx.theme();
         let (background, foreground, muted, frame, line) =

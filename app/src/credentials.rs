@@ -16,6 +16,7 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::sure::sure;
 use crate::chip::Secret;
 use crate::disk::{Key, derive};
 use crate::look::{card, row, tall};
@@ -156,6 +157,11 @@ impl Microman {
     }
 
     pub fn credentials(&self) -> &[Credential] {
+        &self.credentials.all
+    }
+
+    /// None while the store is locked.
+    pub fn credentials_open(&self) -> &[Credential] {
         &self.credentials.all
     }
 
@@ -321,19 +327,10 @@ impl Microman {
             [] => "It cannot be brought back.".to_owned(),
             names => format!("It cannot be brought back. {} will ask for a password instead.", names.join(", ")),
         };
-        let app = cx.entity();
-        window.defer(cx, move |window, cx| {
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let (app, id) = (app.clone(), id.clone());
-                alert.title(format!("Delete {name}?")).description(about.clone()).confirm().ok_text("Delete credential").on_ok(move |_, window, cx| {
-                    app.update(cx, |this, cx| {
-                        if let Err(e) = this.change_store(cx, |all| all.retain(|c| c.id != id)) {
-                            window.push_notification(format!("It was not deleted: {e:#}"), cx);
-                        }
-                    });
-                    true
-                })
-            });
+        sure(cx.entity(), format!("Delete {name}?"), about, "Delete credential", window, cx, move |this, window, cx| {
+            if let Err(e) = this.change_store(cx, |all| all.retain(|c| c.id != id)) {
+                window.push_notification(format!("It was not deleted: {e:#}"), cx);
+            }
         });
     }
 

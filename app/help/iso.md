@@ -1,6 +1,6 @@
 ## Install a system from an ISO file
 
-1. Open **ISO files**, find the system and click **Download**. Or put your own file in the ISO folder from **Settings**.
+1. Open **Settings**, **ISO files**, find the system and click **Download**. Or put your own file in the ISO folder from **Settings**, **General**.
 2. Click **+** next to VMs and choose **Install from an ISO file**.
 3. Follow the steps: system, size and network, login and address, check and create.
 4. Start the VM and follow the system's own installer on its screen.

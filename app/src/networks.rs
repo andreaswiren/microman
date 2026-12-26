@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
+use crate::sure::sure;
 use crate::look::{card, row, value};
 use crate::nics::{self, Vlan};
 use crate::template::{Library, Mode, Network};
@@ -193,7 +194,8 @@ impl Microman {
             shown.reverse();
         }
         let cell = |width: f32| if width > 0. { div().w(px(width)).flex_none() } else { div().flex_1().min_w_0() };
-        let heads = COLUMNS.map(|(column, name, width)| {
+        let slim = self.slim;
+        let heads = COLUMNS.into_iter().filter(|(c, ..)| !slim || *c != Column::Ipv6).map(|(column, name, width)| {
             cell(width).child(
                 h_flex()
                     .id(name)
@@ -236,7 +238,7 @@ impl Microman {
                             .gap_2()
                             .child(icon(if here { "circle-check" } else { "network" }).size_4().flex_none().text_color(if here { t.primary } else { quiet }))
                             .child(div().truncate().child(n.name.clone()))
-                            .when(later, |d| d.child(div().flex_none().text_xs().text_color(quiet).child(LATER))),
+                            .when(later && !slim, |d| d.child(div().flex_none().text_xs().text_color(quiet).child(LATER))),
                     ),
                 )
                 .child(cell(COLUMNS[1].2).child(kind(n.mode)))
@@ -245,10 +247,12 @@ impl Microman {
                     "" => "From your router".to_owned(),
                     ip => ip.to_owned(),
                 }))
-                .child(cell(COLUMNS[4].2).truncate().text_color(quiet).child(match n.ipv6.as_str() {
-                    "" => "From your router".to_owned(),
-                    ip => ip.to_owned(),
-                }))
+                .when(!slim, |d| {
+                    d.child(cell(COLUMNS[4].2).truncate().text_color(quiet).child(match n.ipv6.as_str() {
+                        "" => "From your router".to_owned(),
+                        ip => ip.to_owned(),
+                    }))
+                })
                 .child(cell(COLUMNS[5].2).text_color(quiet).child(vms.len().to_string()))
                 .map(|d| match only && later {
                     true => d.opacity(0.55).cursor_not_allowed(),
@@ -327,10 +331,13 @@ impl Microman {
                     .child({
                         let id = n.id.clone();
                         Button::new("delete-network").label("Delete").accessibility_label("Delete network").small().disabled(used).tooltip(if used { "VMs use it" } else { "Delete this network" }).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.settings.networks.retain(|o| o.id != id);
-                                this.networks_changed(cx);
-                                this.network = 0;
+                            cx.listener(move |_, _, window, cx| {
+                                let id = id.clone();
+                                sure(cx.entity(), "Delete this network?".into(), "Its addresses and other settings are lost.", "Delete network", window, cx, move |this, _, cx| {
+                                    this.settings.networks.retain(|o| o.id != id);
+                                    this.networks_changed(cx);
+                                    this.network = 0;
+                                });
                             }),
                         )
                     })

@@ -14,7 +14,14 @@ with vm:
     import hashlib
     ours = hashlib.sha256(open(ROOT + "/image/files/usr/local/bin/compact-agent", "rb").read().replace(b"\r\n", b"\n")).hexdigest()
     check("our programs in the VM are current", agent.startswith(ours))
-    check("one agent runs", vm.run("pgrep -u lxqt -fc 'python3 /usr/local/bin/compact-agent'") == "1", vm.run("pgrep -af compact-agent"))
+    # The desktop starts it some seconds after the VM is ready.
+    agents = lambda: vm.run("pgrep -u lxqt -fc 'python3 /usr/local/bin/compact-agent'")
+    for _ in range(40):
+        if agents() != "0":
+            break
+        time.sleep(.5)
+    time.sleep(3)
+    check("one agent runs", agents() == "1", vm.run("pgrep -af compact-agent"))
     try:
         Runner(APP, vm.system, data=vm.data).start()
         check("a second start is refused", False)

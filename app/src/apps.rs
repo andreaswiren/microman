@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,6 +12,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::sure::sure;
 use crate::look::{card, row, tall, value};
 use crate::networks::id_for;
 use crate::template::{App as Known, Library, Object};
@@ -368,20 +370,68 @@ impl Microman {
         all
     }
 
+    fn choose_category(&mut self, category: String, cx: &mut Context<Self>) {
+        self.apps.category = category;
+        // From the page of one app, back to the list.
+        if let Page::App(_) = self.page {
+            self.go(Page::Apps, cx);
+        }
+        cx.notify();
+    }
+
+    /// Each category with its number of apps. The empty one is all.
+    fn category_counts(&self, skip: &[String]) -> Vec<(String, usize)> {
+        let apps = || self.library.apps.iter().filter(|a| !skip.contains(&a.id));
+        let counted = self.app_categories().into_iter().map(|c| (c.clone(), apps().filter(|a| a.category == c).count()));
+        std::iter::once((String::new(), apps().count())).chain(counted.filter(|(_, n)| *n > 0)).collect()
+    }
+
+    /// The categories below each other, however many there are.
+    pub fn category_rows(&self, skip: &[String], cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let t = cx.theme();
+        let rows = self.category_counts(skip).into_iter().map(|(c, count)| {
+            let name = if c.is_empty() { "All apps".to_owned() } else { c.clone() };
+            let here = self.apps.category == c;
+            h_flex()
+                .id(SharedString::from(format!("category-{c}")))
+                .role(Role::Button)
+                .aria_label(format!("{name}, {count}"))
+                .relative()
+                .children(seen(format!("Category {name}")))
+                .h(px(30.))
+                .flex_none()
+                .px_2p5()
+                .gap_2()
+                .text_sm()
+                .rounded(t.radius)
+                .cursor_pointer()
+                .text_color(if here { t.primary } else { t.muted_foreground })
+                .hover(|d| d.bg(t.sidebar_accent))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(div().flex_none().text_xs().text_color(t.muted_foreground).child(count.to_string()))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_category(c.clone(), cx)))
+        });
+        rows.collect()
+    }
+
+    /// The same as one button, for a narrow window.
+    fn category_button(&self, skip: &[String], cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (app, all) = (cx.entity(), self.category_counts(skip));
+        let now = if self.apps.category.is_empty() { "All apps".to_owned() } else { self.apps.category.clone() };
+        Button::new("category").label(now).icon(icon("chevron-down")).accessibility_label("Choose a category").dropdown_menu(move |menu, _, _| {
+            all.iter().fold(menu, |menu, (c, count)| {
+                let (app, c) = (app.clone(), c.clone());
+                let name = if c.is_empty() { "All apps" } else { &c };
+                menu.item(PopupMenuItem::new(format!("{name} ({count})")).on_click(move |_, _, cx| app.update(cx, |this, cx| this.choose_category(c.clone(), cx))))
+            })
+        })
+    }
+
     /// All apps to look at, or to tick for a VM.
     pub fn app_list(&self, id: &'static str, pick: Option<(&[String], Toggle)>, skip: &[String], cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let typed = self.apps.search.read(cx).value().to_string();
-        let quiet = t.muted_foreground;
-        let categories = std::iter::once(String::new()).chain(self.app_categories()).map(|c| {
-            let name = if c.is_empty() { "All" } else { &c };
-            let chosen = self.apps.category == c;
-            option(name, &t, chosen).text_sm().on_click(cx.listener(move |this, _, _, cx| {
-                this.apps.category = c.clone();
-                cx.notify();
-            }))
-        });
-        let categories: Vec<_> = categories.collect();
+        let (quiet, slim) = (t.muted_foreground, self.slim);
         let mut shown: Vec<_> = self.library.apps.iter().enumerate().filter(|(_, a)| !skip.contains(&a.id)).collect();
         let all = shown.len();
         shown.retain(|(_, a)| matches(a, &typed) && (self.apps.category.is_empty() || a.category == self.apps.category));
@@ -416,9 +466,9 @@ impl Microman {
                         .child(h_flex().gap_2().child(div().truncate().child(a.name.clone())).when(own, |d| d.child(div().flex_none().text_xs().text_color(t.primary).child("Yours"))))
                         .child(div().truncate().text_xs().text_color(quiet).child(a.about.clone())),
                 )
-                .child(div().w(px(150.)).flex_none().truncate().text_color(quiet).child(a.category.clone()))
+                .when(!slim, |d| d.child(div().w(px(150.)).flex_none().truncate().text_color(quiet).child(a.category.clone())))
                 .when(ticked.is_none(), |d| {
-                    d.child(div().w(px(200.)).flex_none().truncate().text_color(quiet).child(a.source.clone()))
+                    d.when(!slim, |d| d.child(div().w(px(200.)).flex_none().truncate().text_color(quiet).child(a.source.clone())))
                         .child(div().w(px(56.)).flex_none().text_color(quiet).child(match users {
                             0 => "–".to_owned(),
                             1 => "1 VM".into(),
@@ -432,19 +482,23 @@ impl Microman {
                 }))
         });
         let rows: Vec<_> = rows.collect();
+        // On the page Apps they are in the menu beside it.
+        let beside = (pick.is_some() && !slim).then(|| v_flex().w(px(190.)).flex_none().gap_0p5().children(self.category_rows(skip, cx)));
         v_flex()
             .gap_3()
             .text_sm()
             .child(
                 h_flex()
                     .gap_3()
-                    .child(div().w(px(320.)).child(Input::new(&self.apps.search).cleanable(true).prefix(icon("search").size_4().text_color(quiet))))
+                    .when(slim, |d| d.child(self.category_button(skip, cx)))
+                    .child(div().w(px(if slim { 220. } else { 320. })).child(Input::new(&self.apps.search).cleanable(true).prefix(icon("search").size_4().text_color(quiet))))
                     .child(note(if count == all { format!("{all} apps") } else { format!("{count} of {all} apps") }, &t)),
             )
-            .child(h_flex().gap_1().flex_wrap().children(categories))
-            .child(
+            .child(h_flex().items_start().gap_4().children(beside).child(
                 v_flex()
                     .id(id)
+                    .flex_1()
+                    .min_w_0()
                     .when(pick.is_some(), |d| d.max_h(px(420.)).overflow_y_scroll())
                     .rounded(t.radius_lg)
                     .border_1()
@@ -452,7 +506,7 @@ impl Microman {
                     .bg(t.muted)
                     .when(rows.is_empty(), |d| d.child(div().p_4().child(note("No app matches.".into(), &t))))
                     .children(rows),
-            )
+            ))
     }
 
     pub fn apps_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -499,12 +553,16 @@ impl Microman {
                         .accessibility_label(if came { "Undo my changes to the app" } else { "Delete app" })
                         .disabled(used)
                         .tooltip(if used { "VMs have it" } else if came { "Back to how it came" } else { "Delete this app" })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.settings.apps.retain(|o| o.id != id);
-                            this.apps_changed(window, cx);
-                            if !came {
-                                this.go(Page::Apps, cx);
-                            }
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            let id = id.clone();
+                            let (title, yes) = if came { ("Undo your changes to this app?", "Undo changes") } else { ("Delete this app from the list?", "Delete app") };
+                            sure(cx.entity(), title.into(), "What you set up for it here is lost.", yes, window, cx, move |this, window, cx| {
+                                this.settings.apps.retain(|o| o.id != id);
+                                this.apps_changed(window, cx);
+                                if !came {
+                                    this.go(Page::Apps, cx);
+                                }
+                            });
                         })),
                 )
             })

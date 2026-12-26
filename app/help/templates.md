@@ -3,7 +3,7 @@
 - A **master template** is a finished VM that others are cloned from. See **Backups and clones**.
 - A **template file** is a text that describes VMs with their apps, networks and commands.
 
-**Templates** lists both. Click one to see what it is, what uses it and what it would change.
+**Settings**, **Templates** lists both. Click one to see what it is, what uses it and what it would change.
 
 ## Describe VMs in a file
 

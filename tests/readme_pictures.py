@@ -23,10 +23,12 @@ try:
     for vm, what in ((vms[0], "pcmanfm-qt /etc/xdg"), (vms[1], "qterminal -e 'zsh -ic \"duf -hide special; exec zsh\"'")):
         vm.run("for u in https://www.debian.org https://github.com https://pypi.org https://www.python.org; do curl -s -m 5 -o /dev/null $u; done")
         vm.run(show + what + " >/dev/null 2>&1"), time.sleep(5)
+    for name, vm in (("Customers", "PAW contoso"), ("Projects", "Development")):
+        w.click("Add folder", wait=600), w.do(f'type "{name}"', "wait 200", "key enter", "wait 500")
+        w.do(f'drag label:"Go to {vm}" label:"Folder {name}" steps=8 duration=300', "wait 500")
     w.click("Go to Overview", wait=900), picture("overview")
-    w.do("click 70 129", "wait 1000"), picture("workspace")
-    w.do("click 70 95", "wait 800")
-    w.row(1), w.do("wait 800"), picture("vm")
+    w.click("Go to Workspace", wait=4000), picture("workspace")
+    w.click("Go to Overview", wait=800), w.click("Go to Development", wait=800), picture("vm")
     w.click("Go to Activity", wait=2500), picture("activity")
 finally:
     w.close(), clear(w.data)

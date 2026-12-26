@@ -290,7 +290,9 @@ fn close_and_drop_end_the_threads() {
         asked.send(()).unwrap();
         let _ = answered.recv();
     });
-    question.recv_timeout(LONG).unwrap();
+    if question.recv_timeout(LONG).is_err() {
+        panic!("it was never asked: {:?}", client.closed());
+    }
     client.session.close();
     assert_eq!(client.closed(), Ok(()));
     drop::<Sender<()>>(answer);

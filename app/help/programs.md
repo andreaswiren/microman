@@ -2,7 +2,7 @@
 
 Programs such as AI assistants can see and use your VMs through **MCP**. This is off until you turn it on.
 
-1. Open **Program access** and turn on **Access for programs**.
+1. Open **Networks**, **Program access** and turn on **Access for programs**.
 2. Click **New credential**. Choose the VMs, what the program may do, and for how long.
 3. Copy the credential. It is shown only once.
 4. Give it to the program with the address on the page. A program that can only start other programs uses `microman.exe --mcp` with the credential in the environment variable `MICROMAN_CREDENTIAL`.

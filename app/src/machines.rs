@@ -907,6 +907,7 @@ impl Microman {
         self.picked.retain(|n| n != name);
         self.forget_lock(name);
         self.forget_for_programs(name);
+        self.settings.placed.remove(&crate::places::vm_key(name));
         self.save_settings(cx);
         if self.settings.other_vms.contains(&place) {
             self.settings.other_vms.retain(|p| *p != place);

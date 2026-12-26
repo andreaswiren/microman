@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
+use crate::sure::sure;
 use crate::look::{card, row, tall};
 use crate::machines::size;
 use crate::pages::choose;
@@ -67,7 +68,7 @@ pub fn sources(own: &[Source]) -> Vec<Source> {
 pub fn fetch(source: &Source, folder: &Path, progress: &Progress, must_check: bool) -> anyhow::Result<(Found, PathBuf)> {
     let web = Web::new();
     let found = web.find(&source.address, &source.checksum)?;
-    anyhow::ensure!(!must_check || !found.sum.is_empty(), "{} has no checksum. Set one under ISO files", source.name);
+    anyhow::ensure!(!must_check || !found.sum.is_empty(), "{} has no checksum. Set one in Settings, ISO files", source.name);
     std::fs::create_dir_all(folder)?;
     let to = folder.join(&found.file);
     web.download(&found, &to, progress)?;
@@ -155,7 +156,7 @@ impl Microman {
     pub fn iso_file(&self, dvd: &str) -> Result<String, String> {
         if let Some(id) = dvd.strip_prefix("iso.") {
             let name = self.iso_sources().into_iter().find(|s| s.id == id).map(|s| s.name).ok_or(format!("There is no source of ISO files named {id}."))?;
-            let kept = self.isos.kept(id).ok_or(format!("The ISO file of {name} is not on this PC yet. Get it under ISO files."))?;
+            let kept = self.isos.kept(id).ok_or(format!("The ISO file of {name} is not on this PC yet. Get it in Settings, ISO files."))?;
             return Ok(kept.file.display().to_string());
         }
         if dvd.is_empty() || Path::new(dvd).is_file() { Ok(dvd.to_owned()) } else { Err(format!("The ISO file {dvd} is not there.")) }
@@ -216,7 +217,7 @@ impl Microman {
         if self.isos.book.told.get(&s.id) != Some(&new) {
             self.isos.book.told.insert(s.id.clone(), new.clone());
             self.isos.save();
-            self.say(format!("There is a new release of {}: {new}. Get it under ISO files.", s.name), cx);
+            self.say(format!("There is a new release of {}: {new}. Get it in Settings, ISO files.", s.name), cx);
         }
     }
 
@@ -444,7 +445,11 @@ impl Microman {
         let actions = h_flex()
             .gap_2()
             .when(changed, |d| {
-                d.child(Button::new("undo-iso").label(if came { "Restore the original" } else { "Remove" }).on_click(cx.listener(move |this, _, _, cx| this.save_isos(&id, None, cx))))
+                d.child(Button::new("undo-iso").label(if came { "Restore the original" } else { "Remove" }).on_click(cx.listener(move |_, _, window, cx| {
+                    let id = id.clone();
+                    let (title, yes) = if came { ("Restore the original source?", "Restore source") } else { ("Remove this source?", "Remove source") };
+                    sure(cx.entity(), title.into(), "The address that you gave is lost. A downloaded file stays.", yes, window, cx, move |this, _, cx| this.save_isos(&id, None, cx));
+                })))
             })
             .child(Button::new("cancel-iso").label("Cancel").ghost().accessibility_label("Cancel ISO source").on_click(cx.listener(|this, _, _, cx| {
                 this.isos.form = None;

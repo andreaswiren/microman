@@ -19,12 +19,12 @@ class App:
         self.data, self.shots = data or tempfile.mkdtemp(), os.path.abspath(shots)
         with open(self.data + "/settings.json", "w") as f:
             json.dump({"set_up": True, "vm_folder": self.data + "/VMs", **(settings or {})}, f)
-        env = {**os.environ, "MICROMAN_DATA": self.data, "MICROMAN_TEST_CHIP": "1", "MICROMAN_TEST_RECOVERY": self.data + "/recovery.txt", "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": size,
+        env = {**os.environ, "MICROMAN_DATA": self.data, "MICROMAN_TEST_CHIP": "1", "MICROMAN_TEST_CODE": "4821", "MICROMAN_TEST_RECOVERY": self.data + "/recovery.txt", "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": size,
                **more}
         self.p = subprocess.Popen([exe, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(self.shots + "/microman.log", "w"), text=True, env=env, encoding="utf-8")
         time.sleep(3)
 
-    def do(self, *commands, tries=6):
+    def do(self, *commands, tries=12):
         for i, c in enumerate(commands):
             limit = threading.Timer(20, self.p.kill)
             limit.start()
@@ -36,8 +36,8 @@ class App:
             limit.cancel()
             r = json.loads(line)
             if any(w in r.get("error", "") for w in ("is not visible", "is outside the window")) and tries:
-                # Below the edge of a small window.
-                self.do("scroll 900 450 0 -250", "wait 200")
+                # Below the edge of a small window, or above it.
+                self.do(f"scroll 850 450 0 {5000 if tries == 6 else -250}", "wait 200")
                 return self.do(*commands[i:], tries=tries - 1)
             if not r.get("ok"):
                 print("   driver:", c, line.strip()[:300])

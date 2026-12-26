@@ -21,6 +21,7 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::sure::sure;
 use crate::chip::Secret;
 use crate::credentials::STORE;
 use crate::disk::{Key, derive};
@@ -435,24 +436,15 @@ impl Microman {
     fn ask_delete_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.notes.open.as_ref().map(|o| o.id.clone()) else { return };
         let title = self.note_title(&id, cx);
-        let app = cx.entity();
-        window.defer(cx, move |window, cx| {
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let (app, id) = (app.clone(), id.clone());
-                alert.title(format!("Delete {title}?")).description("Its pictures and documents go too. It cannot be brought back.").confirm().ok_text("Delete note").on_ok(move |_, _, cx| {
-                    app.update(cx, |this, cx| {
-                        this.save_note(cx);
-                        let n = &mut this.notes;
-                        n.all.remove(&id);
-                        if let Some(shelf) = &n.shelf {
-                            shelf.remove(&format!("{id}.{NOTE}"));
-                        }
-                        this.close_note(cx);
-                        cx.notify();
-                    });
-                    true
-                })
-            });
+        sure(cx.entity(), format!("Delete {title}?"), "Its pictures and documents go too. It cannot be brought back.", "Delete note", window, cx, move |this, _, cx| {
+            this.save_note(cx);
+            let n = &mut this.notes;
+            n.all.remove(&id);
+            if let Some(shelf) = &n.shelf {
+                shelf.remove(&format!("{id}.{NOTE}"));
+            }
+            this.close_note(cx);
+            cx.notify();
         });
     }
 
@@ -603,7 +595,10 @@ impl Microman {
             move |menu, _, _| {
                 let (rename, remove) = ((app.clone(), own.clone()), (app.clone(), own.clone()));
                 menu.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| rename.0.update(cx, |this, cx| this.ask_folder(Some(rename.1.clone()), window, cx))))
-                    .item(PopupMenuItem::new("Delete empty folder").disabled(!empty).on_click(move |_, _, cx| remove.0.update(cx, |this, cx| this.delete_folder(&remove.1, cx))))
+                    .item(PopupMenuItem::new("Delete empty folder").disabled(!empty).on_click(move |_, window, cx| {
+                        let folder = remove.1.clone();
+                        sure(remove.0.clone(), format!("Delete the folder {folder}?"), "It is empty.", "Delete folder", window, cx, move |this, _, cx| this.delete_folder(&folder, cx));
+                    }))
             }
         });
         h_flex()

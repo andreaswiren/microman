@@ -8,6 +8,10 @@ The first release.
 - Alpine and Debian are downloaded and made on your PC, so the program is small.
 - An installer (MSI) that needs no administrator, with starting at sign-in as a choice.
 - Systems from ISO files, with UEFI, Secure Boot and a virtual TPM 2.0. Backups hold the TPM.
+- A short menu: apps, templates and ISO files are under Settings, and activity and program
+  access under Networks.
+- Folders on the left side for VMs and connections, with drag and drop, and a search box.
+- A code to type before anything is removed or destroyed.
 - Files of VMs, SSH servers and remote desktops in a side panel, with upload and download.
 - Says what to do when Windows Hypervisor Platform is turned off.
 

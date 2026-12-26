@@ -8,6 +8,16 @@ The first time you choose Debian 13, {app} makes it on this PC from Debian's own
 
 Right-click a VM to start it, back it up, change its network, clone it or delete it.
 
+## Find and arrange things
+
+Type in **Search** at the top left to find VMs, connections, settings and pages. Enter opens the first one. Credentials are found while their store is unlocked.
+
+The folder button next to **Folders** makes a folder on the left side. Drag VMs, connections and other folders into it, or right-click one and choose **Move to folder**. Drag it onto the lists below to take it out. Right-click a folder to rename or remove it: what is in it is kept.
+
+## Remove something
+
+{app} asks before it removes or destroys anything, and shows a code of four digits that you type to confirm. The code is new every time.
+
 ## See what a VM is doing
 
 Open a VM and choose **Performance** for graphs of its processors, memory, disk and each network adapter. Point at a graph to read a value. Pick the last minute, 10 minutes or hour.

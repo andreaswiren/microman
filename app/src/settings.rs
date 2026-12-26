@@ -83,6 +83,9 @@ pub struct Settings {
     /// Empty until there is a credential store.
     pub credential_folder: PathBuf,
     pub connections: Vec<crate::ssh::Connection>,
+    /// Folders on the left side, and which one a VM or connection is in.
+    pub folders: Vec<crate::places::Folder>,
+    pub placed: std::collections::BTreeMap<String, String>,
     /// Programs may connect, with these credentials.
     pub mcp: bool,
     pub mcp_port: u16,
@@ -127,6 +130,8 @@ impl Default for Settings {
             main_folder: main,
             credential_folder: PathBuf::new(),
             connections: vec![],
+            folders: vec![],
+            placed: Default::default(),
             mcp: false,
             mcp_port: crate::access::PORT,
             passes: vec![],
@@ -159,6 +164,7 @@ impl Settings {
             if !text.contains("\"iso_folder\"") {
                 s.iso_folder = s.main_folder.join("ISO files");
             }
+            crate::places::mend(&mut s.folders);
             s
         });
         read.unwrap_or_else(|_| {

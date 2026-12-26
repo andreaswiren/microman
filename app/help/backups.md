@@ -7,7 +7,7 @@
 ## Make a master template and clone it
 
 1. Set up a VM the way you want it and install updates. Do not sign in to anything: clones would get the same sign-ins.
-2. Shut it down, right-click it and choose **Make master template**. It is now under **Templates**.
+2. Shut it down, right-click it and choose **Make master template**. It is now in **Settings** under **Templates**.
 3. Click **New clone** for each VM you want.
 
 - Clones do not affect each other or the master.

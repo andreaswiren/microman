@@ -18,6 +18,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::sure::sure;
 use crate::disk::{self, Key};
 use crate::pin::{Pin, PinBox};
 use crate::vault::{Opener, Recovery, Vault};
@@ -555,6 +556,11 @@ impl Microman {
         let button = |id: &'static str, label: &'static str, then: Then| {
             let vm = vm.to_owned();
             Button::new(id).label(label).small().disabled(self.locks.asking).on_click(cx.listener(move |this, _, window, cx| {
+                if then == Then::Remove {
+                    let vm = vm.clone();
+                    let text = "Its disk is decrypted, and anyone who uses this PC can open it. Your passkeys, PIN and recovery key for it stop working.";
+                    return sure(cx.entity(), format!("Remove the protection of {vm}?"), text, "Remove protection", window, cx, move |this, window, cx| this.ask(&vm, then, window, cx));
+                }
                 // Changing the protection needs what protects it now.
                 if this.locks.protected(&vm) {
                     this.ask(&vm, then, window, cx);

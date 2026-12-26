@@ -22,7 +22,7 @@ Each adapter has a cable of its own, with an IPv4 and an IPv6 address. {app} cho
 
 ## Allow-lists
 
-An allow-list limits a VM to the sites and addresses you choose. Everything else is blocked and logged. Open **Networks**, then **Allow-lists**, or right-click a VM.
+An allow-list limits a VM to the sites and addresses you choose. Everything else is blocked and logged. Open **Networks**, then **Allow-lists**, or right-click a VM and choose **Settings of the VM**.
 
 | Entry | Allows |
 |---|---|
@@ -49,7 +49,7 @@ Only **Limited** carries traffic in this version. Other networks can be prepared
 
 ## See what VMs do on the network
 
-**Activity** counts the traffic of each VM.
+**Networks**, **Activity** counts the traffic of each VM.
 
 - **Statistics** shows which VM uses most, where the traffic goes, and what is blocked most.
 - **Alerts** lists suspicious things: port and address scans, attempts to look around in your local network, unusual ports, large uploads and possible DNS tunnels. They are hints, not proof.

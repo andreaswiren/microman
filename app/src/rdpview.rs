@@ -12,6 +12,7 @@ use gpui_kit::*;
 use microman_rdp::{Certificate, Options, Session, webauthn};
 use zeroize::Zeroizing;
 
+use crate::sure::sure;
 use crate::ask::{self, Answer, Question};
 use crate::credentials::STORE;
 use crate::live::{self, Live};
@@ -241,7 +242,7 @@ impl Microman {
         cx.notify();
     }
 
-    fn change_connection(&mut self, n: usize, cx: &mut Context<Self>, f: impl FnOnce(&mut Connection)) {
+    pub fn change_connection(&mut self, n: usize, cx: &mut Context<Self>, f: impl FnOnce(&mut Connection)) {
         if let Some(c) = self.settings.connections.get_mut(n) {
             f(c);
         }
@@ -257,10 +258,14 @@ impl Microman {
         let known = match c.host_key.is_empty() {
             true => row("shield", "Certificate", "Asked for the first time || You are asked to accept it the first time you connect", &t),
             false => row("shield-check", "Certificate", format!("{}\nIf the server ever shows another one, the connection is refused.", groups(&c.host_key)), &t)
-                .child(Button::new("forget-key").label("Forget its certificate").small().on_click(cx.listener(move |this, _, _, cx| this.change_connection(n, cx, |c| c.host_key.clear())))),
+                .child(Button::new("forget-key").label("Forget its certificate").small().on_click(cx.listener(move |_, _, window, cx| {
+                    sure(cx.entity(), "Forget the server's certificate?".into(), "The next connection asks you to accept a new one. Compare that one with what the server's owner gives you.", "Forget its certificate", window, cx, move |this, _, cx| this.change_connection(n, cx, |c| c.host_key.clear()));
+                }))),
         };
         let files = (!c.files_key.is_empty()).then(|| {
-            row("folder-tree", "SSH key for its files", crate::ssh::fingerprint(&c.files_key), &t).child(Button::new("forget-files-key").label("Forget its SSH key").small().on_click(cx.listener(move |this, _, _, cx| this.change_connection(n, cx, |c| c.files_key.clear()))))
+            row("folder-tree", "SSH key for its files", crate::ssh::fingerprint(&c.files_key), &t).child(Button::new("forget-files-key").label("Forget its SSH key").small().on_click(cx.listener(move |_, _, window, cx| {
+                sure(cx.entity(), "Forget the server's SSH key?".into(), "The next connection asks you to accept a new one. Compare that one with what the server's owner gives you.", "Forget its SSH key", window, cx, move |this, _, cx| this.change_connection(n, cx, |c| c.files_key.clear()));
+            })))
         });
         let user = match (&c.user[..], self.credential(&c.credential).map(|k| &k.user[..])) {
             ("", Some(u)) if !u.is_empty() => format!("{u} (from the credential)"),

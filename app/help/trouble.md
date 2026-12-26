@@ -7,7 +7,7 @@
 
 ## A website or server cannot be reached
 
-Open **Activity** and choose **Blocked**. With the Limited network, addresses on your local network are always blocked.
+Open **Networks**, **Activity** and choose **Blocked**. With the Limited network, addresses on your local network are always blocked.
 
 ## An app will not install
 

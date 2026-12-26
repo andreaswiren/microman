@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hcl::Value;
 
+use crate::sure::sure;
 use crate::look::{card, row, tall};
 use crate::machines::{Engine, Machine, size, when};
 use crate::settings::{Appearance, Schedule, Settings, Updates};
@@ -18,7 +19,7 @@ use crate::store::{self, Saved};
 use crate::template::{App as Installed, Object};
 use crate::theme::{CUSTOM, Pair, THEMES, is_dark, palette};
 use crate::tray::{self, Startup};
-use crate::{Microman, Page, brand, termtheme, header, icon, note, option, page, table};
+use crate::{Microman, Page, brand, termtheme, header, icon, note, option, table};
 
 const HELP: [(&str, &str); 15] = [
     ("Getting started", include_str!("../help/start.md")),
@@ -339,9 +340,89 @@ impl Microman {
         let terminal_themes: Vec<_> = terminal_themes.collect();
         let custom = s.theme == CUSTOM;
         let [background, accent] = &self.pickers;
-        page(
-            "Settings",
-            Button::new("defaults").label("Restore defaults").on_click(cx.listener(|this, _, window, cx| {
+        let cards = vec![
+                card("Theme", &t, vec![
+                    row("sun-moon", "Light or dark", "", &t).children(choices!(appearance,
+                        "Dark" => Appearance::Dark, "Light" => Appearance::Light, "Same as Windows" => Appearance::System)),
+                    tall("palette", "Colours", "", &t, h_flex().gap_2().flex_wrap().children(themes)),
+                    row("pipette", "Your colours", if custom { format!("Used in {} mode", if dark { "dark" } else { "light" }) } else { "Choose Custom to set your own".into() }, &t).when(custom, |d| {
+                        d.gap_4()
+                            .child(ColorPicker::new(background).label("Background"))
+                            .child(ColorPicker::new(accent).label("Accent"))
+                    }),
+                ]),
+                card("Terminals", &t, vec![
+                    tall("palette", "Terminal colours", "", &t, h_flex().gap_2().flex_wrap().children(terminal_themes)),
+                    row("a-large-small", "Size of the letters", "Also Ctrl and + or - in a terminal", &t)
+                        .child(Button::new("letters-smaller").icon(icon("minus")).small().accessibility_label("Smaller terminal letters").on_click(cx.listener(|this, _, _, cx| this.terminal_size(this.settings.terminal_size.saturating_sub(1), cx))))
+                        .child(div().w(px(24.)).text_center().child(s.terminal_size.to_string()))
+                        .child(Button::new("letters-larger").icon(icon("plus")).small().accessibility_label("Larger terminal letters").on_click(cx.listener(|this, _, _, cx| this.terminal_size(this.settings.terminal_size + 1, cx)))),
+                ]),
+                card("General", &t, vec![
+                    row("zap", "Start with Windows", "Waits in the tray without a window", &t).child(startup),
+                    row("panel-bottom", "Keep running in the tray", "Closing the window hides it || Closing or minimising the window hides it. Quit from the icon by the clock.", &t).child(Switch::new("tray").accessibility_label("Keep running in the tray").checked(s.tray).on_click(cx.listener(|this, on: &bool, window, cx| {
+                        let on = *on;
+                        this.set(window, cx, |s| s.tray = on);
+                        tray::show_icon(on);
+                    }))),
+                    row("undo-2", "First-run setup", "Choose folders and the usual settings again", &t).child(Button::new("setup-again").label("Run again").small().on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.settings.set_up = false;
+                            this.setup_step = 0;
+                            cx.notify();
+                        },
+                    ))),
+                ]),
+                card("Locked VMs", &t, vec![
+                    row("lock", "Lock when the PC is unused", "", &t).children(choices!(lock_minutes,
+                        "5 minutes" => 5u32, "15 minutes" => 15u32, "1 hour" => 60u32, "Never" => 0u32)),
+                ]).child(note("Set a passkey or PIN on a VM's page || Set a passkey or PIN on a VM's page. Protected VMs are also locked when Windows locks and when the window goes to the tray. A VM that is running stays decrypted until it is shut down.".into(), &t).pl_1()),
+                card("Folders", &t, folders),
+                card("New VMs", &t, vec![
+                    row("network", "Network", "Limited: only the internet || Internet only: this PC and the local network are unreachable", &t).children(networks),
+                    row("keyboard", "First keyboard layout", "", &t).children(choices!(keyboard, "Swedish" => "se", "English (US)" => "us")),
+                ]),
+                self.components_card(cx),
+                card("Backups", &t, vec![
+                    row("archive", "Back up all VMs", "While shut down and unlocked || Each while it is shut down and unlocked, if it was used since last time", &t).children(choices!(backup_schedule,
+                        "Off" => Schedule::Off, "Every day" => Schedule::Daily, "Every week" => Schedule::Weekly)),
+                    row("layers", "Backups kept per VM", "", &t).children(choices!(backups_kept, "3" => 3u32, "5" => 5u32, "10" => 10u32)),
+                ]),
+                card("Updates and log", &t, vec![
+                    row("download", concat!(env!("BRAND_NAME"), " updates"), "", &t).children(choices!(updates,
+                        "Ask me" => Updates::Ask, "Install automatically" => Updates::Automatic, "Off" => Updates::Off)),
+                    row("link", "Release page", "A GitHub repository you trust || The GitHub repository with new versions, as owner/name or its address. It decides what program gets installed, so use only one you trust", &t).child(div().w(px(260.)).child(gpui_kit::component::input::Input::new(&self.release_page).aria_label("Release page"))),
+                    row("info", "New version", self.update_text(), &t).child(
+                        Button::new("check-now").label("Check now").small().disabled(!self.can_update()).on_click(cx.listener(
+                            |this, _, _, cx| this.check_updates(cx),
+                        )),
+                    ),
+                    row("disc-3", "Look for new ISO releases", "Once a day, for the ISO files on this PC", &t).child(switch!(check_isos)),
+                    row("refresh-cw", "Update VMs automatically", "Once a day while a VM runs || Debian and all apps, once a day while a VM runs", &t).child(switch!(update_vms)),
+                    row("activity", "Keep the activity log", "Lookups and connections of each VM", &t).children(choices!(log_days,
+                        "7 days" => 7u32, "30 days" => 30u32, "90 days" => 90u32)),
+                ]),
+                card("About", &t, vec![
+                    h_flex().p_4().gap_4().items_start().child(brand::logo(48.)).child(table(versions, &t)),
+                    h_flex()
+                        .px_4()
+                        .py_2()
+                        .gap_2()
+                        .child(Button::new("copy-version").label("Copy version info").on_click(|_, window, cx| {
+                            let text = VERSIONS.map(|(a, b)| format!("{a}: {b}")).join("\n");
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            window.push_notification("Copied", cx);
+                        }))
+                        .child(
+                            Button::new("help")
+                                .label("Help")
+                                .on_click(cx.listener(|this, _, _, cx| this.go(Page::Help(0), cx))),
+                        ),
+                ]),
+        ];
+        let defaults = Button::new("defaults").label("Restore defaults").on_click(cx.listener(|_, _, window, cx| {
+            let text = "Themes and the choices on this page go back to how they came. Folders, networks, apps, connections and credentials stay.";
+            sure(cx.entity(), "Restore the default settings?".into(), text, "Restore defaults", window, cx, |this, window, cx| {
                 this.set(window, cx, |s| {
                     let old = std::mem::take(s);
                     // Moving to other folders is not something to do by the way.
@@ -363,93 +444,24 @@ impl Microman {
                         apps: old.apps,
                         credential_folder: old.credential_folder,
                         connections: old.connections,
+                        folders: old.folders,
+                        placed: old.placed,
+                        mcp: old.mcp,
+                        mcp_port: old.mcp_port,
+                        passes: old.passes,
                         ..Settings::default()
                     };
                 });
-            })),
-            v_flex()
-                .gap_6()
-                .text_sm()
-                .child(card("Theme", &t, vec![
-                    row("sun-moon", "Light or dark", "", &t).children(choices!(appearance,
-                        "Dark" => Appearance::Dark, "Light" => Appearance::Light, "Same as Windows" => Appearance::System)),
-                    tall("palette", "Colours", "", &t, h_flex().gap_2().flex_wrap().children(themes)),
-                    row("pipette", "Your colours", if custom { format!("Used in {} mode", if dark { "dark" } else { "light" }) } else { "Choose Custom to set your own".into() }, &t).when(custom, |d| {
-                        d.gap_4()
-                            .child(ColorPicker::new(background).label("Background"))
-                            .child(ColorPicker::new(accent).label("Accent"))
-                    }),
-                ]))
-                .child(card("Terminals", &t, vec![
-                    tall("palette", "Terminal colours", "", &t, h_flex().gap_2().flex_wrap().children(terminal_themes)),
-                    row("a-large-small", "Size of the letters", "Also Ctrl and + or - in a terminal", &t)
-                        .child(Button::new("letters-smaller").icon(icon("minus")).small().accessibility_label("Smaller terminal letters").on_click(cx.listener(|this, _, _, cx| this.terminal_size(this.settings.terminal_size.saturating_sub(1), cx))))
-                        .child(div().w(px(24.)).text_center().child(s.terminal_size.to_string()))
-                        .child(Button::new("letters-larger").icon(icon("plus")).small().accessibility_label("Larger terminal letters").on_click(cx.listener(|this, _, _, cx| this.terminal_size(this.settings.terminal_size + 1, cx)))),
-                ]))
-                .child(card("General", &t, vec![
-                    row("zap", "Start with Windows", "Waits in the tray without a window", &t).child(startup),
-                    row("panel-bottom", "Keep running in the tray", "Closing the window hides it || Closing or minimising the window hides it. Quit from the icon by the clock.", &t).child(Switch::new("tray").accessibility_label("Keep running in the tray").checked(s.tray).on_click(cx.listener(|this, on: &bool, window, cx| {
-                        let on = *on;
-                        this.set(window, cx, |s| s.tray = on);
-                        tray::show_icon(on);
-                    }))),
-                    row("undo-2", "First-run setup", "Choose folders and the usual settings again", &t).child(Button::new("setup-again").label("Run again").small().on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.settings.set_up = false;
-                            this.setup_step = 0;
-                            cx.notify();
-                        },
-                    ))),
-                ]))
-                .child(card("Locked VMs", &t, vec![
-                    row("lock", "Lock when the PC is unused", "", &t).children(choices!(lock_minutes,
-                        "5 minutes" => 5u32, "15 minutes" => 15u32, "1 hour" => 60u32, "Never" => 0u32)),
-                ]).child(note("Set a passkey or PIN on a VM's page || Set a passkey or PIN on a VM's page. Protected VMs are also locked when Windows locks and when the window goes to the tray. A VM that is running stays decrypted until it is shut down.".into(), &t).pl_1()))
-                .child(card("Folders", &t, folders))
-                .child(card("New VMs", &t, vec![
-                    row("network", "Network", "Limited: only the internet || Internet only: this PC and the local network are unreachable", &t).children(networks),
-                    row("keyboard", "First keyboard layout", "", &t).children(choices!(keyboard, "Swedish" => "se", "English (US)" => "us")),
-                ]))
-                .child(self.components_card(cx))
-                .child(card("Backups", &t, vec![
-                    row("archive", "Back up all VMs", "While shut down and unlocked || Each while it is shut down and unlocked, if it was used since last time", &t).children(choices!(backup_schedule,
-                        "Off" => Schedule::Off, "Every day" => Schedule::Daily, "Every week" => Schedule::Weekly)),
-                    row("layers", "Backups kept per VM", "", &t).children(choices!(backups_kept, "3" => 3u32, "5" => 5u32, "10" => 10u32)),
-                ]))
-                .child(card("Updates and log", &t, vec![
-                    row("download", concat!(env!("BRAND_NAME"), " updates"), "", &t).children(choices!(updates,
-                        "Ask me" => Updates::Ask, "Install automatically" => Updates::Automatic, "Off" => Updates::Off)),
-                    row("link", "Release page", "A GitHub repository you trust || The GitHub repository with new versions, as owner/name or its address. It decides what program gets installed, so use only one you trust", &t).child(div().w(px(260.)).child(gpui_kit::component::input::Input::new(&self.release_page).aria_label("Release page"))),
-                    row("info", "New version", self.update_text(), &t).child(
-                        Button::new("check-now").label("Check now").small().disabled(!self.can_update()).on_click(cx.listener(
-                            |this, _, _, cx| this.check_updates(cx),
-                        )),
-                    ),
-                    row("disc-3", "Look for new ISO releases", "Once a day, for the ISO files on this PC", &t).child(switch!(check_isos)),
-                    row("refresh-cw", "Update VMs automatically", "Once a day while a VM runs || Debian and all apps, once a day while a VM runs", &t).child(switch!(update_vms)),
-                    row("activity", "Keep the activity log", "Lookups and connections of each VM", &t).children(choices!(log_days,
-                        "7 days" => 7u32, "30 days" => 30u32, "90 days" => 90u32)),
-                ]))
-                .child(card("About", &t, vec![
-                    h_flex().p_4().gap_4().items_start().child(brand::logo(48.)).child(table(versions, &t)),
-                    h_flex()
-                        .px_4()
-                        .py_2()
-                        .gap_2()
-                        .child(Button::new("copy-version").label("Copy version info").on_click(|_, window, cx| {
-                            let text = VERSIONS.map(|(a, b)| format!("{a}: {b}")).join("\n");
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            window.push_notification("Copied", cx);
-                        }))
-                        .child(
-                            Button::new("help")
-                                .label("Help")
-                                .on_click(cx.listener(|this, _, _, cx| this.go(Page::Help(0), cx))),
-                        ),
-                ])),
-            &t,
-        )
+            });
+        }));
+        // The search leads to a card by its number: see places.rs.
+        let cards = cards.into_iter().map(|c: Div| c.flex_none());
+        v_flex()
+            .id("general")
+            .size_full()
+            .child(header("General".into(), defaults))
+            .child(v_flex().id("cards").flex_1().min_h_0().px_6().pb_6().gap_6().text_sm().overflow_y_scroll().track_scroll(&self.settings_scroll).children(cards))
+            .into_any_element()
     }
 
     // ---- help

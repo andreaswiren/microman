@@ -43,6 +43,8 @@ No system comes with it. At the first start Microman offers to download Alpine L
   was blocked.
 - **Encryption** of a VM's disk, snapshots and TPM with a passkey, Windows Hello or a PIN.
 - **Masters and clones, snapshots, backups.** A clone stores only what differs.
+- **Folders and search** on the left side for VMs and connections, with drag and drop.
+- **A code to type** before anything is removed or destroyed.
 - **Copy and paste, a shared folder and a file panel** between Windows and a VM. Swedish
   and US keyboards.
 - **Terminals**, side by side: PowerShell, Linux, your VMs and SSH.

@@ -3,12 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::sure::sure;
 use crate::pages::choose;
 use crate::look::{card, row};
 use crate::machines::{Machine, size};
@@ -73,7 +74,7 @@ impl Microman {
         self.picked.retain(|n| n != name);
         self.change(name, cx, |m| m.vm.master = on);
         if on {
-            self.say(format!("{name} is a master template now. Find it under Templates."), cx);
+            self.say(format!("{name} is a master template now. Find it in Settings, Templates."), cx);
         }
     }
 
@@ -214,19 +215,8 @@ impl Microman {
     }
 
     fn ask_go_back(vm: String, when: String, file: PathBuf, app: Entity<Self>, window: &mut Window, cx: &mut App) {
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (vm, file, app) = (vm.clone(), file.clone(), app.clone());
-            alert
-                .title(format!("Go back to {when}?"))
-                .description(format!("Everything changed in {vm} since then is lost. Take a snapshot first if you want to keep it."))
-                .confirm()
-                .ok_text("Go back")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    app.update(cx, |this, cx| this.go_back(&vm, file.clone(), cx));
-                    true
-                })
-        });
+        let text = format!("Everything changed in {vm} since then is lost. Take a snapshot first if you want to keep it.");
+        sure(app, format!("Go back to {when}?"), text, "Go back", window, cx, move |this, _, cx| this.go_back(&vm, file, cx));
     }
 
     /// What a master or clone has to do with other VMs.

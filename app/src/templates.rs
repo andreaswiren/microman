@@ -10,6 +10,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::sure::sure;
 use crate::look::{card, row, value};
 use crate::machines::size;
 use crate::template::{self, Library, Step, Vm};
@@ -498,7 +499,9 @@ impl Microman {
             .gap_2()
             .child(self.all_templates(cx))
             .when(s.open.path.is_some() || s.open.saved.is_empty(), |d| {
-                d.child(Button::new("delete-template").icon(icon("trash")).ghost().accessibility_label("Delete template").tooltip("Move it to the Recycle Bin").on_click(cx.listener(|this, _, window, cx| this.delete_template(window, cx))))
+                d.child(Button::new("delete-template").icon(icon("trash")).ghost().accessibility_label("Delete template").tooltip("Move it to the Recycle Bin").on_click(cx.listener(|_, _, window, cx| {
+                    sure(cx.entity(), "Delete this template?".into(), "It goes to the Recycle Bin. VMs made from it stay.", "Delete template", window, cx, |this, window, cx| this.delete_template(window, cx));
+                })))
             })
             .child(Button::new("edit-template").label(if editing { "Overview" } else { "Edit" }).icon(icon(if editing { "eye" } else { "pencil" })).accessibility_label(if editing { "Overview of the template" } else { "Edit template" }).on_click(
                 cx.listener(move |this, _, _, cx| {

@@ -1,6 +1,6 @@
 ## Find an app
 
-**Apps** lists everything a VM can have. Click an app to see where it comes from, its signing key, its options, and the commands that install and set it up.
+**Settings**, **Apps** lists everything a VM can have. Click an app to see where it comes from, its signing key, its options, and the commands that install and set it up.
 
 Tick apps when you make a VM, or later on the VM's page under **Apps**.
 

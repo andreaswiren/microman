@@ -10,6 +10,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use crate::sure::sure;
 use crate::builder::{self, ALPINE, Build, DEBIAN, KINDS};
 use crate::look::{card, row};
 use crate::machines::size;
@@ -188,7 +189,9 @@ impl Microman {
             rows.push(
                 row(k.icon, k.name, state, &t)
                     .child(button("get-system").label(label).accessibility_label(format!("{label} {}", k.name)).on_click(cx.listener(|this, _, _, cx| this.get_system(k.id, cx))))
-                    .children(here.map(|_| button("drop-system").icon(icon("trash-2")).tooltip("Remove").accessibility_label(format!("Remove {}", k.name)).on_click(cx.listener(|this, _, _, cx| this.drop_system(k.id, cx))))),
+                    .children(here.map(|_| button("drop-system").icon(icon("trash-2")).tooltip("Remove").accessibility_label(format!("Remove {}", k.name)).on_click(cx.listener(|_, _, window, cx| {
+                        sure(cx.entity(), format!("Remove {}?", k.name), "It is made or downloaded again when a new VM needs it.", "Remove system", window, cx, |this, _, cx| this.drop_system(k.id, cx));
+                    })))),
             );
             let typed = field.read(cx).value().trim().to_owned();
             let wrong = if typed.is_empty() { None } else { builder::check_server(&typed).err() };
