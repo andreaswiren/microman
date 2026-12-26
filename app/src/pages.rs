@@ -182,7 +182,7 @@ impl Microman {
         let waiting = m.saved.synced.is_none() || !m.saved.first.is_empty();
         v_flex()
             .gap_4()
-            .child(note("Ticked apps are installed, and the others removed. They are updated together with the system.".into(), &t))
+            .child(note("Ticked apps are installed || Ticked apps are installed, and the others removed. They are updated together with the system.".into(), &t))
             .child(list)
             .when(!add.is_empty(), |d| d.child(div().text_sm().child(format!("Will be installed: {add}"))))
             .when(!drop.is_empty(), |d| d.child(div().text_sm().child(format!("Will be removed: {drop}"))))
@@ -200,7 +200,7 @@ impl Microman {
                     }))),
             )
             .when(!m.running, |d| {
-                d.child(note(if waiting { "Not installed yet. That happens the next time the VM starts." } else { "Changes are made the next time the VM starts." }.into(), &t))
+                d.child(note(if waiting { "Installed at the next start || Not installed yet. That happens the next time the VM starts." } else { "Changes are made the next time the VM starts." }.into(), &t))
             })
     }
 
@@ -239,18 +239,18 @@ impl Microman {
             .child(card("Copy and paste", &t, vec![
                 switch("log-in", "From Windows to the VM", "Text, images, files and folders", s.to_vm, |s, on| s.to_vm = on),
                 switch("log-out", "From the VM to Windows", "Files are marked as coming from outside", s.from_vm, |s, on| s.from_vm = on),
-            ]).child(note("Only while the keyboard is in this VM, so other VMs do not see what you copy.".into(), &t).pl_1()))
+            ]).child(note("Only while the keyboard is in this VM || Only while the keyboard is in this VM, so other VMs do not see what you copy.".into(), &t).pl_1()))
             .child(card("Shared folder", &t, vec![
-                switch("folder-sync", "Share a folder", "In the VM it is the folder Shared in your home folder", s.share.on, |s, on| s.share.on = on),
+                switch("folder-sync", "Share a folder", "The folder Shared in the VM || In the VM it is the folder Shared in your home folder", s.share.on, |s, on| s.share.on = on),
                 shown,
                 switch("book-open", "The VM may only read it", "", s.share.read_only, |s, on| s.share.read_only = on),
             ]).children(wrong.map(|w| div().pl_1().text_color(t.danger).child(w))))
             .child(card("Sound, keyboard and graphics", &t, vec![
                 switch("mic", "The VM may use the microphone", "Sound from the VM is always played", s.microphone, |s, on| s.microphone = on),
-                row("keyboard", "First keyboard layout", "Both are there. Alt+Shift switches between them", &t).children(keys),
+                row("keyboard", "First keyboard layout", "Alt+Shift switches || Both are there. Alt+Shift switches between them", &t).children(keys),
                 switch("monitor", "Draw without the graphics card", "Slower. Try it if the picture is wrong", s.plain_graphics, |s, on| s.plain_graphics = on),
             ]))
-            .when(m.running, |d| d.child(note("The shared folder, microphone and graphics change the next time the VM is started. The rest changes at once.".into(), &t)))
+            .when(m.running, |d| d.child(note("Some changes count from the next start || The shared folder, microphone and graphics change the next time the VM is started. The rest changes at once.".into(), &t)))
     }
 
     // ---- apps
@@ -301,7 +301,7 @@ impl Microman {
         let versions = VERSIONS.iter().copied().chain(Some(("Made by", brand::PUBLISHER)).filter(|(_, p)| !p.is_empty()));
         let versions = versions.map(|(a, b)| (a, b.to_owned()));
         let startup = match tray::startup() {
-            Startup::TurnedOff => note("Turned off in Windows. Turn it on in Windows Settings, Apps, Startup.".into(), &t),
+            Startup::TurnedOff => note("Turned off in Windows || Turned off in Windows. Turn it on in Windows Settings, Apps, Startup.".into(), &t),
             state => div().child(Switch::new("startup").accessibility_label("Start with Windows").checked(state == Startup::On).on_click(cx.listener(|_, on: &bool, window, cx| {
                 if let Err(e) = tray::set_startup(*on) {
                     window.push_notification(format!("Windows did not accept it: {e}"), cx);
@@ -390,7 +390,7 @@ impl Microman {
                 ]))
                 .child(card("General", &t, vec![
                     row("zap", "Start with Windows", "Waits in the tray without a window", &t).child(startup),
-                    row("panel-bottom", "Keep running in the tray", "Closing or minimising the window hides it. Quit from the icon by the clock.", &t).child(Switch::new("tray").accessibility_label("Keep running in the tray").checked(s.tray).on_click(cx.listener(|this, on: &bool, window, cx| {
+                    row("panel-bottom", "Keep running in the tray", "Closing the window hides it || Closing or minimising the window hides it. Quit from the icon by the clock.", &t).child(Switch::new("tray").accessibility_label("Keep running in the tray").checked(s.tray).on_click(cx.listener(|this, on: &bool, window, cx| {
                         let on = *on;
                         this.set(window, cx, |s| s.tray = on);
                         tray::show_icon(on);
@@ -406,29 +406,29 @@ impl Microman {
                 .child(card("Locked VMs", &t, vec![
                     row("lock", "Lock when the PC is unused", "", &t).children(choices!(lock_minutes,
                         "5 minutes" => 5u32, "15 minutes" => 15u32, "1 hour" => 60u32, "Never" => 0u32)),
-                ]).child(note("Set a passkey or PIN on a VM's page. Protected VMs are also locked when Windows locks and when the window goes to the tray. A VM that is running stays decrypted until it is shut down.".into(), &t).pl_1()))
+                ]).child(note("Set a passkey or PIN on a VM's page || Set a passkey or PIN on a VM's page. Protected VMs are also locked when Windows locks and when the window goes to the tray. A VM that is running stays decrypted until it is shut down.".into(), &t).pl_1()))
                 .child(card("Folders", &t, folders))
                 .child(card("New VMs", &t, vec![
-                    row("network", "Network", "Internet only: this PC and the local network are unreachable", &t).children(networks),
+                    row("network", "Network", "Limited: only the internet || Internet only: this PC and the local network are unreachable", &t).children(networks),
                     row("keyboard", "First keyboard layout", "", &t).children(choices!(keyboard, "Swedish" => "se", "English (US)" => "us")),
                 ]))
                 .child(self.components_card(cx))
                 .child(card("Backups", &t, vec![
-                    row("archive", "Back up all VMs", "Each while it is shut down and unlocked, if it was used since last time", &t).children(choices!(backup_schedule,
+                    row("archive", "Back up all VMs", "While shut down and unlocked || Each while it is shut down and unlocked, if it was used since last time", &t).children(choices!(backup_schedule,
                         "Off" => Schedule::Off, "Every day" => Schedule::Daily, "Every week" => Schedule::Weekly)),
                     row("layers", "Backups kept per VM", "", &t).children(choices!(backups_kept, "3" => 3u32, "5" => 5u32, "10" => 10u32)),
                 ]))
                 .child(card("Updates and log", &t, vec![
                     row("download", concat!(env!("BRAND_NAME"), " updates"), "", &t).children(choices!(updates,
                         "Ask me" => Updates::Ask, "Install automatically" => Updates::Automatic, "Off" => Updates::Off)),
-                    row("link", "Release page", "The GitHub repository with new versions, as owner/name or its address. It decides what program gets installed, so use only one you trust", &t).child(div().w(px(260.)).child(gpui_kit::component::input::Input::new(&self.release_page).aria_label("Release page"))),
+                    row("link", "Release page", "A GitHub repository you trust || The GitHub repository with new versions, as owner/name or its address. It decides what program gets installed, so use only one you trust", &t).child(div().w(px(260.)).child(gpui_kit::component::input::Input::new(&self.release_page).aria_label("Release page"))),
                     row("info", "New version", self.update_text(), &t).child(
                         Button::new("check-now").label("Check now").small().disabled(!self.can_update()).on_click(cx.listener(
                             |this, _, _, cx| this.check_updates(cx),
                         )),
                     ),
                     row("disc-3", "Look for new ISO releases", "Once a day, for the ISO files on this PC", &t).child(switch!(check_isos)),
-                    row("refresh-cw", "Update VMs automatically", "Debian and all apps, once a day while a VM runs", &t).child(switch!(update_vms)),
+                    row("refresh-cw", "Update VMs automatically", "Once a day while a VM runs || Debian and all apps, once a day while a VM runs", &t).child(switch!(update_vms)),
                     row("activity", "Keep the activity log", "Lookups and connections of each VM", &t).children(choices!(log_days,
                         "7 days" => 7u32, "30 days" => 30u32, "90 days" => 90u32)),
                 ]))

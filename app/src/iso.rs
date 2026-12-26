@@ -381,7 +381,7 @@ impl Microman {
             actions,
             v_flex()
                 .gap_6()
-                .child(note("Install any system from its own installer. New releases of what you have here are looked for once a day.".into(), &t))
+                .child(note("Install any system from its own installer || Install any system from its own installer. New releases of what you have here are looked for once a day.".into(), &t))
                 .when(!here.is_empty(), |d| d.child(card("On this PC", &t, here)))
                 .child(card("Available", &t, more)),
             &t,
@@ -464,12 +464,12 @@ impl Microman {
                 .children(typed.err().filter(|_| !empty).map(|e| h_flex().gap_2().text_sm().text_color(t.danger).child(icon("circle-x").size_4()).child(e)))
                 .child(card("Source", &t, vec![
                     tall("text-cursor-input", "Name", "", &t, field(name, "Source name")),
-                    tall("link", "Address of the ISO file", "Put * where the version is, in folders and in the name. The highest version is taken, without betas. Empty if you download it yourself", &t, field(address, "ISO address")),
-                    tall("shield-check", "File with its checksum", "Next to the ISO file. {file} stands for the name of the ISO file. May be empty, but then a damaged file is not noticed", &t, field(checksum, "Checksum file")),
+                    tall("link", "Address of the ISO file", "Put * where the version is || Put * where the version is, in folders and in the name. The highest version is taken, without betas. Empty if you download it yourself", &t, field(address, "ISO address")),
+                    tall("shield-check", "File with its checksum", "The file with checksums, may be empty || Next to the ISO file. {file} stands for the name of the ISO file. May be empty, but then a damaged file is not noticed", &t, field(checksum, "Checksum file")),
                     tall("globe", "Web page", "To read about it, or to download it yourself", &t, field(web, "Web page")),
                     tall("tag", "What it installs", "Decides which instructions you get afterwards", &t, h_flex().gap_1().flex_wrap().children(kinds)),
                 ]))
-                .child(note("A checksum from the same server shows that the file arrived whole. It does not prove who made it.".into(), &t)),
+                .child(note("Shows that the file arrived whole || A checksum from the same server shows that the file arrived whole. It does not prove who made it.".into(), &t)),
             &t,
         )
     }

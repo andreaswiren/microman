@@ -36,7 +36,7 @@ fn tile(name: &str, image: &str, about: String, t: &Theme, chosen: bool) -> Stat
         .hover(|d| d.border_color(t.primary))
         .cursor_pointer()
         .child(h_flex().gap_2().child(icon(image).size_4().text_color(if chosen { t.primary } else { t.muted_foreground })).child(div().font_weight(FontWeight::MEDIUM).child(label)))
-        .child(div().text_sm().text_color(t.muted_foreground).child(about))
+        .child(div().text_sm().text_color(t.muted_foreground).child(crate::look::explained(&about, t)))
 }
 
 impl Microman {
@@ -163,14 +163,14 @@ impl Microman {
     pub fn start_from(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let draft = &self.draft;
-        let ready = tile("Debian 13, ready-made", "zap", "With the LXQt desktop. Your apps are added at the first start.".into(), &t, draft.clone_of.is_empty() && !draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
+        let ready = tile("Debian 13, ready-made", "zap", "With the LXQt desktop || With the LXQt desktop. Your apps are added at the first start.".into(), &t, draft.clone_of.is_empty() && !draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
             if this.draft.is_iso() || !this.draft.clone_of.is_empty() {
                 this.draft = this.new_vm();
             }
             this.new_step = 1;
             cx.notify();
         }));
-        let iso = tile("Install from an ISO file", "disc-3", "Any system with its own installer, such as Ubuntu, Fedora, Arch or Windows.".into(), &t, draft.clone_of.is_empty() && draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
+        let iso = tile("Install from an ISO file", "disc-3", "Such as Ubuntu, Arch or Windows || Any system with its own installer, such as Ubuntu, Fedora, Arch or Windows.".into(), &t, draft.clone_of.is_empty() && draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
             if !this.draft.is_iso() || !this.draft.clone_of.is_empty() {
                 this.draft = this.iso_draft("");
             }
@@ -179,13 +179,13 @@ impl Microman {
         }));
         let masters = self.machines.iter().filter(|m| !self.locked(&m.vm.name) && (m.vm.master || m.vm.name == draft.clone_of)).map(|m| {
             let vm = crate::copies::clone_draft(&m.vm);
-            tile(&m.vm.name, "layers", "An exact copy, ready at once. It stores only what it changes.".into(), &t, m.vm.name == draft.clone_of).on_click(cx.listener(move |this, _, _, cx| {
+            tile(&m.vm.name, "layers", "An exact copy, ready at once || An exact copy, ready at once. It stores only what it changes.".into(), &t, m.vm.name == draft.clone_of).on_click(cx.listener(move |this, _, _, cx| {
                 this.draft = vm.clone();
                 cx.notify();
             }))
         });
         let masters: Vec<_> = masters.collect();
-        let files = tile("A template file", "braces", "Makes the VMs that the file describes, all at once.".into(), &t, false).on_click(cx.listener(|this, _, _, cx| this.go(Page::Templates, cx)));
+        let files = tile("A template file", "braces", "Makes all VMs in the file || Makes the VMs that the file describes, all at once.".into(), &t, false).on_click(cx.listener(|this, _, _, cx| this.go(Page::Templates, cx)));
         let backup = tile("A backup file", "archive", "Brings a VM back as it was.".into(), &t, false).on_click(cx.listener(|_, _, _, cx| {
             choose(true, cx, |this, path, cx| this.restore(path.into(), cx));
         }));
@@ -244,7 +244,7 @@ impl Microman {
         });
         v_flex()
             .gap_6()
-            .child(card("Install", &t, rows).child(h_flex().gap_2().child(note("The addresses can be changed, and more systems added, under ISO files. UEFI, Secure Boot and a TPM are on the next step.".into(), &t)).child(
+            .child(card("Install", &t, rows).child(h_flex().gap_2().child(note("More systems are under ISO files || The addresses can be changed, and more systems added, under ISO files. UEFI, Secure Boot and a TPM are on the next step.".into(), &t)).child(
                 Button::new("to-isos").label("ISO files").small().accessibility_label("Go to the ISO files page").on_click(cx.listener(|this, _, _, cx| this.go(Page::Isos, cx))),
             )))
             .children(drivers)

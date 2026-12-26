@@ -300,7 +300,7 @@ impl Microman {
         let again_shown = !password.read(cx).value().is_empty();
         let mut login = vec![
             row("vault", "From the credential store", "Fills in the user name and password", &t).child(self.pick_login(new, cx)),
-            row("user-round", "User name", "Small letters, digits, - and _. Files and settings stay when you change it", &t).child(field(user, "User name in the VM")),
+            row("user-round", "User name", "Small letters, digits, - and _ || Small letters, digits, - and _. Files and settings stay when you change it", &t).child(field(user, "User name in the VM")),
             row("key-round", "Password", state, &t).child(hidden(password, "Password in the VM")),
         ];
         if again_shown {
@@ -322,20 +322,20 @@ impl Microman {
         let chips: Vec<_> = chips.collect();
         let mut address = vec![];
         if chips.len() > 1 {
-            address.push(row("ethernet-port", "Network adapter", "Each has its own addresses, in networks of their own", &t).child(h_flex().gap_1().flex_wrap().justify_end().children(chips)));
+            address.push(row("ethernet-port", "Network adapter", "Each has its own addresses || Each has its own addresses, in networks of their own", &t).child(h_flex().gap_1().flex_wrap().justify_end().children(chips)));
         }
         if vm.networks.is_empty() {
             address.push(row("network", "No network adapter", "Add one under Hardware to give it an address", &t));
         } else {
             address.extend([
-                row("network", "IPv4 address", "A private address with the size of its network", &t).child(field(ip, "IPv4 address")),
+                row("network", "IPv4 address", "Private, with the size of its network || A private address with the size of its network", &t).child(field(ip, "IPv4 address")),
                 row("route", "IPv4 gateway", "", &t).child(field(gateway, "IPv4 gateway")),
                 row("network", "IPv6 address", "A private address that starts with fd", &t).child(field(ip6, "IPv6 address")),
                 row("route", "IPv6 gateway", "", &t).child(field(gateway6, "IPv6 gateway")),
             ]);
         }
         let names = vec![
-            row("server", "DNS servers", "Asked for the VM, so that the log and allow-list work. They have to be on the internet", &t).child(field(dns, "DNS servers")),
+            row("server", "DNS servers", "Servers on the internet || Asked for the VM, so that the log and allow-list work. They have to be on the internet", &t).child(field(dns, "DNS servers")),
             row("search", "Search domain", "Added to short names", &t).child(field(search, "Search domain")),
         ];
         let text = Textarea::new(&form.cloud_init).aria_label("cloud-init user-data").font_family(t.mono_font_family.clone()).text_size(px(13.));
@@ -346,10 +346,10 @@ impl Microman {
             _ => None,
         };
         let again = m.filter(|m| !m.vm.cloud_init.is_empty()).map(|m| m.vm.name.clone());
-        let cloud = tall("cloud", "User-data", "Runs once after the apps are installed, and again when you change it", &t, v_flex()
+        let cloud = tall("cloud", "User-data", "Runs once || Runs once after the apps are installed, and again when you change it", &t, v_flex()
             .gap_2()
             .child(text)
-            .child(note("Packages, files, users and commands, as #cloud-config or a script that starts with #!. The address is set above and not here. The text is kept unencrypted on this PC, so put no passwords in it.".into(), &t))
+            .child(note("Kept unencrypted, so no passwords here || Packages, files, users and commands, as #cloud-config or a script that starts with #!. The address is set above and not here. The text is kept unencrypted on this PC, so put no passwords in it.".into(), &t))
             .child(h_flex().gap_3().children(ran.map(|r| div().flex_1().child(r))).children(again.map(|name| {
                 Button::new("cloud-again").label("Run again").small().on_click(cx.listener(move |this, _, _, cx| this.adjust(&name, cx, |s| s.given.cloud_init.clear())))
             }))));
@@ -359,7 +359,7 @@ impl Microman {
             .gap_6()
             .when(!vm.is_iso(), |d| d.child(card("Login", &t, login)))
             .child(card("Addresses", &t, address))
-            .when(vm.is_iso(), |d| d.child(note("The system you install gets these by itself, over DHCP. Leave its network settings on automatic. You choose its login in its installer.".into(), &t)))
+            .when(vm.is_iso(), |d| d.child(note("The installer gets these over DHCP || The system you install gets these by itself, over DHCP. Leave its network settings on automatic. You choose its login in its installer.".into(), &t)))
             .child(card("Names", &t, names))
             .when(!vm.is_iso(), |d| d.child(card("cloud-init", &t, vec![cloud])))
             .children(wrong.clone().map(|e| h_flex().gap_2().text_sm().text_color(t.danger).child(icon("circle-x").size_4()).child(e)))
@@ -369,7 +369,7 @@ impl Microman {
                     h_flex()
                         .gap_3()
                         .child(Button::new("save-login").label("Save").primary().disabled(wrong.is_some() || !m.busy.is_empty()).on_click(cx.listener(move |this, _, window, cx| this.ask_save_login(name.clone(), window, cx))))
-                        .child(note(if m.running { "The login and cloud-init are changed at once. New addresses, and asking for the password, count from the next start." } else { "The VM gets this the next time it starts." }.into(), &t)),
+                        .child(note(if m.running { "Addresses count from the next start || The login and cloud-init are changed at once. New addresses, and asking for the password, count from the next start." } else { "The VM gets this the next time it starts." }.into(), &t)),
                 )
             })
     }

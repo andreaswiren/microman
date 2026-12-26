@@ -81,8 +81,8 @@ impl Microman {
         let kind = [("Works with anything", false), ("Fast (virtio)", true)].map(|(name, fast)| {
             option(name, &t, fast == vm.virtio).on_click(cx.listener(move |this, _, _, cx| this.set_vm(i, cx, |vm| vm.virtio = fast)))
         });
-        let first = row("list-ordered", "Start from", "An empty disk is passed over, so an installer starts the first time. Press Esc right after the start to choose once", &t);
-        let speed = row("zap", "Virtual hardware", "Linux has the drivers for fast hardware. Windows needs them installed first", &t);
+        let first = row("list-ordered", "Start from", "Press Esc at the start to choose once || An empty disk is passed over, so an installer starts the first time. Press Esc right after the start to choose once", &t);
+        let speed = row("zap", "Virtual hardware", "Windows needs drivers first || Linux has the drivers for fast hardware. Windows needs them installed first", &t);
         card("Installation", &t, vec![
             self.dvd_row(i, 0, cx),
             self.dvd_row(i, 1, cx),
@@ -102,7 +102,7 @@ impl Microman {
                     this.set_vm(i, cx, |vm| (vm.uefi, vm.secure_boot) = (uefi, uefi && vm.secure_boot));
                 }))
             });
-            let firmware = row("cpu", "Firmware", "Choose before you install: an installed system starts only with the one it was installed with", &t);
+            let firmware = row("cpu", "Firmware", "Choose before you install || Choose before you install: an installed system starts only with the one it was installed with", &t);
             rows.push(if locked { firmware.child(value(crate::template::firmware(vm.uefi), &t)) } else { firmware.children(kind) });
             let about = "Starts only systems signed with Microsoft's keys, such as Windows, Ubuntu, Fedora and Debian. Needs UEFI";
             rows.push(row("shield-check", "Secure Boot", about, &t).child(
@@ -112,7 +112,7 @@ impl Microman {
                 })),
             ));
         }
-        rows.push(row("key-round", "TPM 2.0", "A security chip of its own, for BitLocker, Windows Hello and disk encryption in the VM", &t).child(
+        rows.push(row("key-round", "TPM 2.0", "For BitLocker, Windows Hello and more || A security chip of its own, for BitLocker, Windows Hello and disk encryption in the VM", &t).child(
             Switch::new("tpm").accessibility_label("TPM 2.0").checked(vm.tpm).disabled(locked).on_click(cx.listener(move |this, on: &bool, _, cx| {
                 let on = *on;
                 this.set_vm(i, cx, |vm| vm.tpm = on);
@@ -158,21 +158,21 @@ impl Microman {
         };
         let network = "The network sets itself up: the VM gets the addresses that are chosen for it, over IPv4 and IPv6.";
         let key = if windows && vm.uefi { " When it says Press any key to boot from CD or DVD, click the screen and press a key." } else { "" };
-        step("Install the system", &format!("Start the VM and follow its installer.{key} {network}"), None);
+        step("Install the system", &format!("Start the VM and follow its installer || Start the VM and follow its installer.{key} {network}"), None);
         if windows {
-            step("Install the drivers and the guest agent", "In the VM, open the DVD with the drivers and run virtio-win-guest-tools.exe. If it is missing, put it in the second DVD drive below. The installer of Windows itself needs no drivers here", None);
+            step("Install the drivers and the guest agent", "Run virtio-win-guest-tools.exe in the VM || In the VM, open the DVD with the drivers and run virtio-win-guest-tools.exe. If it is missing, put it in the second DVD drive below. The installer of Windows itself needs no drivers here", None);
             if !vm.dvd2.is_empty() || self.has_iso(DRIVERS) {
-                step("Take a snapshot", "Shut the VM down first. If the next step does not work, you can go back", None);
+                step("Take a snapshot", "With the VM shut down || Shut the VM down first. If the next step does not work, you can go back", None);
             }
-            step("Turn on the fast hardware", "With the VM shut down, choose Fast (virtio) for the virtual hardware below. If Windows does not start with it, choose Works with anything again", None);
+            step("Turn on the fast hardware", "Choose Fast (virtio) below || With the VM shut down, choose Fast (virtio) for the virtual hardware below. If Windows does not start with it, choose Works with anything again", None);
         } else if let Some(commands) = agent_commands(&vm.os) {
-            step("Install the guest agent", "In a terminal in the VM. It lets the VM shut down properly and shows here what runs in it", Some(self.command(commands, "copy-agent", cx).into_any_element()));
-            step("Drivers", "Nothing to do. Linux has the virtio drivers for the disk, network and screen already", None);
+            step("Install the guest agent", "In a terminal in the VM || In a terminal in the VM. It lets the VM shut down properly and shows here what runs in it", Some(self.command(commands, "copy-agent", cx).into_any_element()));
+            step("Drivers", "Nothing to do || Nothing to do. Linux has the virtio drivers for the disk, network and screen already", None);
         } else {
-            step("Install the guest agent", "Look for a package named qemu-guest-agent. It lets the VM shut down properly. Without one, the VM still works", None);
+            step("Install the guest agent", "The package qemu-guest-agent || Look for a package named qemu-guest-agent. It lets the VM shut down properly. Without one, the VM still works", None);
         }
         if !vm.dvd.is_empty() {
-            step("Take out the DVD", "With the button below, so that the installer does not start again", None);
+            step("Take out the DVD", "With the button below || With the button below, so that the installer does not start again", None);
         }
         let found = if !agent.is_empty() { format!("Found. The VM runs {agent}") } else if m.running { "Not found yet. The VM is running, but no agent answers".into() } else { "Shows here when the VM runs".into() };
         let name = vm.name.clone();
@@ -184,7 +184,7 @@ impl Microman {
             }));
             let mut rows = vec![row("folder", "Shared folder", format!("{folder}. Counts from the next start"), &t).child(on)];
             if m.saved.share.on {
-                rows.push(tall("terminal", "In the VM", "Shows the folder under /mnt/shared until the VM restarts", &t, self.command(SHARE, "copy-share", cx)));
+                rows.push(tall("terminal", "In the VM", "Under /mnt/shared until it restarts || Shows the folder under /mnt/shared until the VM restarts", &t, self.command(SHARE, "copy-share", cx)));
             }
             card("Sharing", &t, rows)
         });
@@ -195,7 +195,7 @@ impl Microman {
             .child(card("What to do", &t, steps))
             .child(self.dvd_card(Some(i), locked, cx))
             .children(share)
-            .child(note("Copy and paste, the file panel, terminals and app installs work only in the ready-made Debian. Updates come from the system itself.".into(), &t))
+            .child(note("Some features need the ready-made Debian || Copy and paste, the file panel, terminals and app installs work only in the ready-made Debian. Updates come from the system itself.".into(), &t))
     }
 }
 

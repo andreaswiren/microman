@@ -765,7 +765,7 @@ impl Microman {
                         .child(self.preview(m, cx).rounded(t.radius_lg))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_tiles(vec![name.clone()], cx)));
                 }
-                d.child(v_flex().size_full().items_center().justify_center().child(note(if vm.master && m.busy.is_empty() { "A master template does not run. Its clones start from this state.".into() } else { m.state() }, &t)))
+                d.child(v_flex().size_full().items_center().justify_center().child(note(if vm.master && m.busy.is_empty() { "A master template does not run || A master template does not run. Its clones start from this state.".into() } else { m.state() }, &t)))
             })
             .context_menu(self.vm_menu(i, cx));
 
@@ -877,7 +877,7 @@ impl Microman {
                                 ]))
                                 .children(family)
                                 .child(look::card("Kept copies", &t, [
-                                    (!master).then(|| look::tall("camera", "Snapshots", "Points to go back to, taken while the VM is shut down", &t, snapshots)),
+                                    (!master).then(|| look::tall("camera", "Snapshots", "Points to go back to || Points to go back to, taken while the VM is shut down", &t, snapshots)),
                                     Some(look::tall("archive", "Backups", "The whole VM in one compressed file", &t, backups)),
                                 ].into_iter().flatten().collect())),
                         )
@@ -1136,7 +1136,7 @@ fn section(title: &'static str, _: &Theme) -> Div {
 }
 
 fn note(text: String, t: &Theme) -> Div {
-    div().text_sm().text_color(t.muted_foreground).max_w(px(640.)).child(text)
+    div().text_sm().text_color(t.muted_foreground).max_w(px(640.)).child(look::explained(&text, t))
 }
 
 fn table<'a>(rows: impl IntoIterator<Item = (&'a str, String)>, t: &Theme) -> Div {

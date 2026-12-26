@@ -245,7 +245,7 @@ impl Microman {
         let (id, end, edit) = (c.id.clone(), c.id.clone(), c.clone());
         let remote = self.remote(&c.id);
         let known = match c.host_key.is_empty() {
-            true => row("shield", "Certificate", "You are asked to accept it the first time you connect", &t),
+            true => row("shield", "Certificate", "Asked for the first time || You are asked to accept it the first time you connect", &t),
             false => row("shield-check", "Certificate", format!("{}\nIf the server ever shows another one, the connection is refused.", groups(&c.host_key)), &t)
                 .child(Button::new("forget-key").label("Forget its certificate").small().on_click(cx.listener(move |this, _, _, cx| this.change_connection(n, cx, |c| c.host_key.clear())))),
         };
@@ -259,10 +259,10 @@ impl Microman {
             row(image, name, about, &t).child(Switch::new(name).accessibility_label(name).checked(on).on_click(cx.listener(move |this, on: &bool, _, cx| this.change_connection(n, cx, |c| set(c, *on)))))
         };
         let options = vec![
-            switch("clipboard", "Copy and paste text", "Both ways, while you use the remote desktop. Passwords copied from the credential store are left out", c.clipboard, |c, on| c.clipboard = on),
-            switch("key-round", "Use this PC's passkeys there", "Web sites and programs in the session can ask for a passkey or security key of this PC. You are asked each time. Works with servers that send the full request", c.passkeys, |c, on| c.passkeys = on),
+            switch("clipboard", "Copy and paste text", "Text, both ways || Both ways, while you use the remote desktop. Passwords copied from the credential store are left out", c.clipboard, |c, on| c.clipboard = on),
+            switch("key-round", "Use this PC's passkeys there", "You are asked each time || Web sites and programs in the session can ask for a passkey or security key of this PC. You are asked each time. Works with servers that send the full request", c.passkeys, |c, on| c.passkeys = on),
             switch("monitor", "Newer graphics", "GNOME needs it. Windows does not", c.new_graphics, |c, on| c.new_graphics = on),
-            switch("shield-off", "Allow servers without NLA", "Such a server gets the password itself, so only use it when you are sure of its certificate", c.without_nla, |c, on| c.without_nla = on),
+            switch("shield-off", "Allow servers without NLA", "The server gets the password itself || Such a server gets the password itself, so only use it when you are sure of its certificate", c.without_nla, |c, on| c.without_nla = on),
         ];
         let login = self.rdp_login.as_ref().filter(|l| l.id == c.id).map(|l| {
             let field = |f: &Entity<InputState>, label: &'static str| div().w(px(320.)).child(Input::new(f).aria_label(label));
@@ -270,7 +270,7 @@ impl Microman {
                 .gap_2()
                 .child(card("Log in", &t, vec![
                     row("user-round", "User name", "", &t).child(field(&l.user, "User name")),
-                    row("key-round", "Password", "Not saved. A credential keeps it for the next time", &t).child(field(&l.password, "Password")),
+                    row("key-round", "Password", "Not saved || Not saved. A credential keeps it for the next time", &t).child(field(&l.password, "Password")),
                 ]))
                 .child(h_flex().justify_end().child(Button::new("log-in").label("Log in").primary().on_click(cx.listener(|this, _, window, cx| this.log_in_remote(window, cx)))))
         });
@@ -287,7 +287,7 @@ impl Microman {
             .child(card("Server", &t, vec![row("server", "Address", "", &t).child(value(c.host.clone(), &t)), row("plug", "Port", "", &t).child(value(c.port.to_string(), &t)), known]))
             .child(card("Login", &t, vec![row("user-round", "User name", "", &t).child(value(user, &t)), row("vault", "Credential", about, &t).child(self.credential_choice(c, cx))]))
             .child(card("Options", &t, options))
-            .child(note("They count from the next connection. RDP runs on this PC, not in a VM, so it can reach your local network. Sound, files and printers are not passed on.".into(), &t));
+            .child(note("Reaches your local network || They count from the next connection. RDP runs on this PC, not in a VM, so it can reach your local network. Sound, files and printers are not passed on.".into(), &t));
         let on = remote.is_some();
         let actions = h_flex()
             .gap_2()

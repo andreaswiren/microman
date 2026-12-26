@@ -810,7 +810,7 @@ impl Microman {
         v_flex()
             .size_full()
             .child(header("Files".into(), actions))
-            .child(div().px_6().pb_3().child(note("Your data folders on this PC. Double-click a text file to edit it, or right-click for more. The files of VMs and system images can only be copied from here, because a change would damage a VM.".into(), &t)))
+            .child(div().px_6().pb_3().child(note("Your data folders on this PC || Your data folders on this PC. Double-click a text file to edit it, or right-click for more. The files of VMs and system images can only be copied from here, because a change would damage a VM.".into(), &t)))
             .child(div().flex_1().min_h_0().px_5().pb_4().child(self.tree_view(Place::Pc, true, cx)))
             .into_any_element()
     }

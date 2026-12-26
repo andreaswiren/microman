@@ -239,7 +239,7 @@ impl Microman {
             })));
         }
         let known = match c.host_key.is_empty() {
-            true => row("shield", "Server key", "You are asked to accept it the first time you connect", &t),
+            true => row("shield", "Server key", "Asked for the first time || You are asked to accept it the first time you connect", &t),
             false => row("shield-check", "Server key", format!("{}\nIf the server ever shows another key, the connection is refused.", ssh::fingerprint(&c.host_key)), &t).child(Button::new("forget-key").label("Forget its key").small().on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(c) = this.settings.connections.get_mut(n) {
                     c.host_key.clear();
@@ -253,7 +253,7 @@ impl Microman {
             .pt_1()
             .child(card("Server", &t, vec![row("server", "Address", "", &t).child(value(c.host.clone(), &t)), row("plug", "Port", "", &t).child(value(c.port.to_string(), &t)), known]))
             .child(card("Login", &t, login))
-            .child(note("SSH runs on this PC, not in a VM, so it can reach your local network.".into(), &t));
+            .child(note("Reaches your local network || SSH runs on this PC, not in a VM, so it can reach your local network.".into(), &t));
         let actions = h_flex()
             .gap_2()
             .child(Button::new("edit-connection").icon(icon("pencil")).label("Edit").accessibility_label("Edit connection").on_click(cx.listener(move |this, _, window, cx| this.edit_connection(edit.clone(), window, cx))))
@@ -278,7 +278,7 @@ impl Microman {
             .pt_1()
             .child(card("", &t, rows))
             .children(typed.as_ref().err().filter(|_| !empty).map(|e| div().text_sm().text_color(t.danger).child(*e)))
-            .child(note(if form.connection.kind == Kind::Rdp { "You choose a credential for it when it is saved." } else { "You choose a password or a key for it when it is saved." }.into(), &t));
+            .child(note(if form.connection.kind == Kind::Rdp { "Asked for when it is saved || You choose a credential for it when it is saved." } else { "Asked for when it is saved || You choose a password or a key for it when it is saved." }.into(), &t));
         let (new, rdp) = (form.connection.id.is_empty(), form.connection.kind == Kind::Rdp);
         let actions = h_flex()
             .gap_2()

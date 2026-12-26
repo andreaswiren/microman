@@ -176,7 +176,7 @@ impl Microman {
                         false => card("Alerts", &t, rows),
                     })
                     .child(card("What gives an alert", &t, looked_for.into_iter().map(|(image, name, about)| row(image, name, about, &t)).collect()))
-                    .child(note("VMs take no connections from outside, so other computers cannot scan them. These rules are about what the VMs do themselves. They are hints, not proof.".into(), &t))
+                    .child(note("Hints about what the VMs do, not proof || VMs take no connections from outside, so other computers cannot scan them. These rules are about what the VMs do themselves. They are hints, not proof.".into(), &t))
             }
             _ => self.log_table(cx),
         };
@@ -196,7 +196,7 @@ impl Microman {
         };
         let all = sum(&days);
         if all == Count::default() && alerts == 0 {
-            return v_flex().child(note("No traffic in this time. It is counted from when a VM first runs with this version.".into(), &t));
+            return v_flex().child(note("No traffic in this time || No traffic in this time. It is counted from when a VM first runs with this version.".into(), &t));
         }
         let tile = |name: &'static str, value: String, colour: Option<Hsla>| {
             v_flex()
@@ -348,8 +348,8 @@ impl Microman {
                     .child(h_flex().gap_1().children(filters)),
             )
             .child(v_flex().text_sm().rounded(t.radius_lg).border_1().border_color(t.border).bg(t.muted).overflow_hidden().child(head).when(rows.is_empty(), |d| d.child(div().p_4().border_t_1().border_color(t.border).child(note(empty.into(), &t)))).children(rows))
-            .when(shown.len() == SHOWN, |d| d.child(note(format!("The newest {SHOWN} lines. Export has more, and the VM's logs folder has all."), &t)))
-            .when(self.events.iter().any(|e| e.detail.starts_with(UNLISTED)), |d| d.child(note("What an allow-list blocked can be allowed on the Networks page.".into(), &t)))
+            .when(shown.len() == SHOWN, |d| d.child(note(format!("The newest {SHOWN} lines || The newest {SHOWN} lines. Export has more, and the VM's logs folder has all."), &t)))
+            .when(self.events.iter().any(|e| e.detail.starts_with(UNLISTED)), |d| d.child(note("Allow blocked sites under Networks || What an allow-list blocked can be allowed on the Networks page.".into(), &t)))
     }
 }
 

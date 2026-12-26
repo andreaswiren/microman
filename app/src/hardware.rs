@@ -199,11 +199,11 @@ impl Microman {
             .when(locked, |d| {
                 d.child(note(
                     if running {
-                        "Shut down the VM to change its processors, memory, disk or network adapters."
+                        "Shut down the VM to change this || Shut down the VM to change its processors, memory, disk or network adapters."
                     } else if !vm.master {
                         "Wait until the work on this VM is done."
                     } else {
-                        "A master template cannot change. Make a new version of it."
+                        "A master template cannot change || A master template cannot change. Make a new version of it."
                     }
                     .into(),
                     &t,

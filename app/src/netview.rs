@@ -224,7 +224,7 @@ impl Microman {
 
         v_flex()
             .gap_4()
-            .child(note("Click a VM to see what it reaches. Click a network to change it.".into(), &t))
+            .child(note("Click a VM or a network || Click a VM to see what it reaches. Click a network to change it.".into(), &t))
             .child(
                 div()
                     .relative()
@@ -355,7 +355,7 @@ impl Microman {
         let servers = update_servers(&vm.system);
         let missing = !servers.is_empty() && !servers.iter().all(|s| rules.iter().any(|r| r.covers_name(s)));
         let updates = if servers.is_empty() {
-            Some(note("Add the update servers of this system too, or it cannot be updated.".into(), &t))
+            Some(note("Add its update servers too || Add the update servers of this system too, or it cannot be updated.".into(), &t))
         } else {
             missing.then(|| {
                 h_flex()
@@ -412,7 +412,7 @@ impl Microman {
                         )),
                 )
                 .children(self.rule_error.clone().map(|e| div().text_sm().text_color(t.danger).child(e)))
-                .child(note("A site, address or range, with ports if you want: github.com, *.debian.org:443, 203.0.113.0/24:22".into(), &t))
+                .child(note("A site, address or range || A site, address or range, with ports if you want: github.com, *.debian.org:443, 203.0.113.0/24:22".into(), &t))
                 .children(updates),
         )
         .when(!blocked.is_empty(), |d| d.child(section("Recently blocked", &t).children(blocked)))

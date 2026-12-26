@@ -313,7 +313,7 @@ impl Microman {
             .child(Button::new("more").icon(icon("ellipsis")).ghost().accessibility_label(format!("More for {name}")).dropdown_menu(self.vm_menu(i, cx)));
         let body = v_flex()
             .gap_6()
-            .child(note("A clone takes little space, because it only keeps what is different. The master template does not run or change while it has clones.".into(), &t))
+            .child(note("A clone stores only what differs || A clone takes little space, because it only keeps what is different. The master template does not run or change while it has clones.".into(), &t))
             .child(card("Clones", &t, clones))
             .child(card("What it is", &t, facts));
         page(name, actions, body, &t)

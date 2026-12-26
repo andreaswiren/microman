@@ -725,7 +725,7 @@ impl Microman {
         let t = cx.theme().clone();
         if !self.has_store() {
             let to = Button::new("make-store").label("Make the store").primary().on_click(cx.listener(|this, _, _, cx| this.go(Page::Credentials, cx)));
-            return Some(v_flex().gap_4().child(note("Notes are kept in the same encrypted store as your credentials. Make it once, with a passkey or PIN.".into(), &t)).child(h_flex().child(to)).into_any_element());
+            return Some(v_flex().gap_4().child(note("Notes are kept encrypted || Notes are kept in the same encrypted store as your credentials. Make it once, with a passkey or PIN.".into(), &t)).child(h_flex().child(to)).into_any_element());
         }
         self.locked(STORE).then(|| self.lock_screen(&cx.entity(), STORE, cx).h(px(320.)).rounded(t.radius_lg).border_1().border_color(t.border).into_any_element())
     }
@@ -774,7 +774,7 @@ impl Microman {
         let rows: Vec<_> = about.iter().map(|n| self.note_row(n, 0, cx)).collect();
         let new = Button::new("new-vm-note").label("New note").icon(icon("plus")).small().accessibility_label("New note for the VM").on_click(cx.listener(move |this, _, window, cx| this.new_note(String::new(), vm.clone(), window, cx)));
         let list = v_flex().w(px(220.)).flex_none().p_2().gap_1().border_r_1().border_color(t.border).child(new).children(rows);
-        let right = if open { self.note_editor(cx) } else { v_flex().flex_1().p_6().child(note("Notes about this VM. They are encrypted, and also under Notes.".into(), &t)) };
+        let right = if open { self.note_editor(cx) } else { v_flex().flex_1().p_6().child(note("Encrypted, and also under Notes || Notes about this VM. They are encrypted, and also under Notes.".into(), &t)) };
         h_flex().items_stretch().h(px(600.)).rounded(t.radius_lg).border_1().border_color(t.border).overflow_hidden().child(list).child(right)
     }
 }

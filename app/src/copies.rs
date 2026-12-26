@@ -208,7 +208,7 @@ impl Microman {
         let rows: Vec<_> = rows.collect();
         v_flex()
             .gap_2()
-            .when(rows.is_empty(), |d| d.child(note(if m.running { "No snapshots yet. Shut down the VM to take one." } else { "No snapshots yet." }.into(), &t)))
+            .when(rows.is_empty(), |d| d.child(note(if m.running { "No snapshots yet || No snapshots yet. Shut down the VM to take one." } else { "No snapshots yet." }.into(), &t)))
             .when(m.running && !rows.is_empty(), |d| d.child(note("Shut down the VM to go back.".into(), &t)))
             .children(rows)
     }

@@ -535,10 +535,10 @@ impl Microman {
             )
             .child(card("What gets installed", &t, facts))
             .when(!fields.is_empty(), |d| {
-                d.child(card("Options", &t, fields).child(note("Used for new VMs, until the app is closed. A template can set them for each VM.".into(), &t).pl_1()))
+                d.child(card("Options", &t, fields).child(note("For new VMs, until the app closes || Used for new VMs, until the app is closed. A template can set them for each VM.".into(), &t).pl_1()))
             })
             .child(card("Install, as root in the VM", &t, vec![Self::commands_box(steps(app, &values), "Nothing to install.", &t)]))
-            .child(card(who, &t, vec![Self::commands_box(after, "None.", &t)]).child(note("These run once, after everything is installed.".into(), &t).pl_1()));
+            .child(card(who, &t, vec![Self::commands_box(after, "None.", &t)]).child(note("Run once, after everything || These run once, after everything is installed.".into(), &t).pl_1()));
         page(app.name.clone(), actions, body, &t)
     }
 
@@ -658,7 +658,7 @@ impl Microman {
         let empty = new && name.read(cx).value().is_empty();
         let mut install_rows = vec![row("boxes", "Packages", "Debian package names, separated by spaces", &t).child(field(packages, "Packages"))];
         if released {
-            install_rows = vec![row("package", "Comes from its maker's releases", "The newest release is downloaded and checked. That cannot be changed here.", &t)];
+            install_rows = vec![row("package", "Comes from its maker's releases", "The newest release, checked || The newest release is downloaded and checked. That cannot be changed here.", &t)];
         } else {
             install_rows.extend([
                 row("globe", "Package source", format!("An apt repository. Empty for {}", self.library.app(&form.app.id).filter(|_| form.app.repo.uri.is_empty()).map_or("Debian's own", |a| if a.source == "Debian" { "Debian's own" } else { &a.source })), &t).child(field(uri, "Package source")),
@@ -680,10 +680,10 @@ impl Microman {
             ]))
             .child(card("Install", &t, install_rows))
             .child(card("Set up", &t, vec![
-                tall("terminal", "Setup commands", "One a line, run once as your user in the VM. Start one with sudo for root", &t, lines(setup, "Setup commands")),
-                tall("settings-2", "Options", "Values that you can set for each VM. One a line, such as server: VPN server = vpn.example.com, or extensions[]: Extensions = a, b", &t, lines(options, "Options")),
-            ]).child(note("In a command, {server} becomes the value of the option server. With several values, the command runs once for each. Without a value it does not run.".into(), &t).pl_1()))
-            .child(note("Changes count for VMs that get the app from now on.".into(), &t));
+                tall("terminal", "Setup commands", "One a line, as your user || One a line, run once as your user in the VM. Start one with sudo for root", &t, lines(setup, "Setup commands")),
+                tall("settings-2", "Options", "One a line, set for each VM || Values that you can set for each VM. One a line, such as server: VPN server = vpn.example.com, or extensions[]: Extensions = a, b", &t, lines(options, "Options")),
+            ]).child(note("{server} becomes the option's value || In a command, {server} becomes the value of the option server. With several values, the command runs once for each. Without a value it does not run.".into(), &t).pl_1()))
+            .child(note("For VMs that get the app from now on || Changes count for VMs that get the app from now on.".into(), &t));
         let actions = h_flex()
             .gap_2()
             .child(Button::new("cancel-app").label("Cancel").ghost().accessibility_label("Cancel app").on_click(cx.listener(move |this, _, _, cx| {

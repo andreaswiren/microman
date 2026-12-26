@@ -385,7 +385,7 @@ impl Microman {
         if !self.has_store() {
             let chosen = !self.settings.credential_folder.as_os_str().is_empty();
             let body = body
-                .child(note("Keeps user names, passwords and SSH keys for your connections, and your notes. Everything is encrypted before it is written, and opens only with your passkey, PIN or recovery key.".into(), &t))
+                .child(note("Encrypted, for logins, keys and notes || Keeps user names, passwords and SSH keys for your connections, and your notes. Everything is encrypted before it is written, and opens only with your passkey, PIN or recovery key.".into(), &t))
                 .child(self.store_places(cx))
                 .when(chosen, |d| {
                     let about = "A passkey on a phone or security key opens the store on every PC. A PIN works on this PC only. The recovery key, which you get next, works everywhere.";
@@ -470,13 +470,13 @@ impl Microman {
             row("text-cursor-input", "Name", "", &t).child(wide(name, "Name")),
             row("user-round", "User name", "", &t).child(wide(user, "User name")),
             row("rectangle-ellipsis", "Password", "Leave it empty if a key is enough", &t).child(hidden(password, "Password")),
-            tall("key-round", "SSH key", if has_key { "This credential has a private key" } else { "A key is safer than a password. The server gets only the public part." }, &t, keys),
+            tall("key-round", "SSH key", if has_key { "This credential has a private key" } else { "Safer than a password || A key is safer than a password. The server gets only the public part." }, &t, keys),
         ];
         if has_key {
             rows.push(row("rectangle-ellipsis", "Passphrase of the key", "Only if the imported key has one", &t).child(hidden(passphrase, "Passphrase")));
         }
         if !public.is_empty() {
-            rows.push(tall("file-key", "Public key", "Add this line to ~/.ssh/authorized_keys on the server", &t, public_part));
+            rows.push(tall("file-key", "Public key", "For ~/.ssh/authorized_keys on the server || Add this line to ~/.ssh/authorized_keys on the server", &t, public_part));
         }
         let empty = name.read(cx).value().trim().is_empty();
         let body = v_flex().gap_4().pt_1().child(card("", &t, rows)).when(!form.error.is_empty(), |d| d.child(div().text_sm().text_color(t.danger).child(form.error.clone())));

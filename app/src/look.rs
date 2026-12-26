@@ -18,13 +18,34 @@ pub fn card(title: impl Into<SharedString>, t: &Theme, rows: Vec<Div>) -> Div {
         .child(v_flex().rounded(t.radius_lg).border_1().border_color(t.border).bg(t.muted).overflow_hidden().children(rows))
 }
 
+/// A text that says more when the mouse is on its icon: "short || long".
+pub fn explained(text: &str, t: &Theme) -> Div {
+    let Some((short, long)) = text.split_once(" || ") else { return div().child(text.to_owned()) };
+    let (long, muted, bright) = (SharedString::from(long.to_owned()), t.muted_foreground, t.foreground);
+    let id = SharedString::from(format!("about {long}"));
+    h_flex().gap_1p5().child(div().min_w_0().child(short.to_owned())).child(
+        div()
+            .id(id)
+            .role(Role::Note)
+            .aria_label(long.clone())
+            .flex_none()
+            .text_color(muted)
+            .hover(move |d| d.text_color(bright))
+            .child(icon("info").size_3p5())
+            .tooltip(move |window, cx| {
+                let long = long.clone();
+                tooltip::Tooltip::element(move |_, _| div().max_w(px(360.)).child(long.clone())).build(window, cx)
+            }),
+    )
+}
+
 fn words(name: SharedString, about: SharedString, t: &Theme) -> Div {
     v_flex()
         .flex_1()
         .min_w(px(150.))
         .gap_0p5()
         .child(div().child(name))
-        .when(!about.is_empty(), |d| d.child(div().text_xs().text_color(t.muted_foreground).child(about)))
+        .when(!about.is_empty(), |d| d.child(div().text_xs().text_color(t.muted_foreground).child(explained(&about, t))))
 }
 
 /// One row. What is added to it goes to its right end.

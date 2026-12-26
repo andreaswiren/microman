@@ -494,7 +494,7 @@ impl Microman {
             .child(card("", &t, rows))
             .when(bridged && !cards.is_empty(), |d| d.child(card("Network card", &t, cards)))
             .children(typed.as_ref().err().filter(|_| !empty).map(|e| div().text_sm().text_color(t.danger).child(e.clone())))
-            .child(note("You can prepare networks now. They start to carry traffic in a later version.".into(), &t))
+            .child(note("Prepared only: they carry no traffic yet || You can prepare networks now. They start to carry traffic in a later version.".into(), &t))
             .child(
                 h_flex()
                     .gap_2()

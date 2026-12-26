@@ -589,9 +589,9 @@ impl Microman {
         v_flex()
             .gap_2()
             .child(note(locked_by, &t))
-            .when(shares, |d| d.child(note(format!("What it shares with {below} is not encrypted. Detach it to encrypt that too."), &t)))
+            .when(shares, |d| d.child(note(format!("What it shares with {below} is not encrypted || What it shares with {below} is not encrypted. Detach it to encrypt that too."), &t)))
             .child(buttons)
-            .when(self.locks.asking, |d| d.child(note("Follow the steps in the Windows dialog. A new passkey is asked for twice: to make it and to try it.".into(), &t)))
+            .when(self.locks.asking, |d| d.child(note("Follow the steps in the Windows dialog || Follow the steps in the Windows dialog. A new passkey is asked for twice: to make it and to try it.".into(), &t)))
     }
 }
 

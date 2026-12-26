@@ -338,7 +338,7 @@ impl Microman {
         let body = v_flex()
             .gap_6()
             .pt_1()
-            .child(note(format!("Lets AI agents and other programs see and control VMs through the Model Context Protocol (MCP). Each program gets a credential of its own, for the VMs and actions that you choose. {} must be running, also if only in the tray.", brand::NAME), &t))
+            .child(note(format!("Lets AI agents see and control VMs || Lets AI agents and other programs see and control VMs through the Model Context Protocol (MCP). Each program gets a credential of its own, for the VMs and actions that you choose. {} must be running, also if only in the tray.", brand::NAME), &t))
             .when(!a.error.is_empty(), |d| {
                 let other = Button::new("other-port").label("Use another port").small().on_click(cx.listener(|this, _, _, cx| {
                     let free = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr());
@@ -352,9 +352,9 @@ impl Microman {
             })
             .child(card("", &t, vec![switch]))
             .children(a.fresh.as_ref().map(|(name, token)| self.fresh_pass(name, token, cx)))
-            .map(|d| if rows.is_empty() { d.child(note("No credentials yet. Without one, nothing can connect.".into(), &t)) } else { d.child(card("Credentials", &t, rows)) })
+            .map(|d| if rows.is_empty() { d.child(note("No credentials yet || No credentials yet. Without one, nothing can connect.".into(), &t)) } else { d.child(card("Credentials", &t, rows)) })
             .when(!log.is_empty(), |d| d.child(card("What programs asked for", &t, log)))
-            .child(note(format!("Everything is also in {}, except what was typed: only its length is kept. Locked VMs stay closed to programs, and so do mouse and keyboard while you use them yourself.", settings::data_folder().join("logs").display()), &t));
+            .child(note(format!("What they typed is not kept || Everything is also in {}, except what was typed: only its length is kept. Locked VMs stay closed to programs, and so do mouse and keyboard while you use them yourself.", settings::data_folder().join("logs").display()), &t));
         let new = Button::new("new-pass").icon(icon("plus")).label("New credential").primary().on_click(cx.listener(|this, _, window, cx| this.open_pass(Pass::default(), window, cx)));
         page("Program access", new, body, &t)
     }
@@ -377,8 +377,8 @@ impl Microman {
         card(format!("The credential for {name} is shown only now"), &t, vec![
             row("key-round", "The credential", "For any program. Send it as a bearer token", &t).child(copy("copy-pass", token.to_owned(), "Copy the credential", cx)),
             tall("terminal", "Claude Code", "Run this once in a terminal", &t, v_flex().gap_2().child(shown(&code)).child(h_flex().child(copy("copy-code", code.clone(), "Copy the command for Claude Code", cx)))),
-            tall("bot", "Claude Desktop, and others that start a program", "Add this to its MCP settings", &t, v_flex().gap_2().child(shown(&desktop)).child(h_flex().child(copy("copy-desktop", desktop.clone(), "Copy the settings for Claude Desktop", cx)))),
-            row("check", "Done", "It cannot be shown again, but you can make a new one", &t).child(done),
+            tall("bot", "Such as Claude Desktop || Claude Desktop, and others that start a program", "Add this to its MCP settings", &t, v_flex().gap_2().child(shown(&desktop)).child(h_flex().child(copy("copy-desktop", desktop.clone(), "Copy the settings for Claude Desktop", cx)))),
+            row("check", "Done", "Shown only once || It cannot be shown again, but you can make a new one", &t).child(done),
         ])
     }
 
@@ -423,7 +423,7 @@ impl Microman {
                 cx.notify();
             }))
         }).collect::<Vec<_>>();
-        let ask = row("shield", "Ask me first", "Before commands, changed files, and starting or shutting down. Mouse and keyboard are not asked about", &t).child(Switch::new("ask-first").accessibility_label("Ask me first").checked(p.ask).on_click(cx.listener(|this, on: &bool, _, cx| {
+        let ask = row("shield", "Ask me first", "Before commands and changes || Before commands, changed files, and starting or shutting down. Mouse and keyboard are not asked about", &t).child(Switch::new("ask-first").accessibility_label("Ask me first").checked(p.ask).on_click(cx.listener(|this, on: &bool, _, cx| {
             this.access.form.iter_mut().for_each(|f| f.pass.ask = *on);
             cx.notify();
         })));

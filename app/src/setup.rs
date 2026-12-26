@@ -129,7 +129,7 @@ impl Microman {
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(concat!("Where should ", env!("BRAND_NAME"), " keep things?")))
                 .child(h_flex().gap_1().children(modes))
                 .child(card(rows))
-                .child(note("You can change this later in Settings, and choose another folder for any single VM.".into(), &t))
+                .child(note("You can change this later in Settings || You can change this later in Settings, and choose another folder for any single VM.".into(), &t))
         } else {
             let looks = [("Dark", Appearance::Dark), ("Light", Appearance::Light), ("Same as Windows", Appearance::System)];
             let looks = looks.map(|(name, look)| {
