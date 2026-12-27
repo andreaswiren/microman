@@ -566,6 +566,7 @@ impl Microman {
                 let on = self.shows_files(&place);
                 tool(format!("files-{name}"), "folder-tree", if on { "Hide the files" } else { "Files" }, format!("Files of {title}")).selected(on).on_click(cx.listener(move |this, _, _, cx| this.toggle_files(&place, cx)))
             }))
+            .children(self.usb_button(name, "tile", cx))
             .when(!locked, |d| d.children(self.eject_button(name, "tile", cx)))
             .when(!locked && self.machines.iter().any(|m| m.vm.name == name && m.running), |d| {
                 let (app, vm) = (cx.entity(), named());
@@ -744,6 +745,7 @@ impl PopOut {
                         }
                     })
                 }))
+                .children(self.app.update(cx, |app, cx| app.usb_button(&self.name, "full", cx)))
                 .child(tool("full-minimize".into(), "minus", "Minimize", "Minimize fullscreen".into()).on_click(|_, window, _| window.minimize_window()))
                 .child(
                     Button::new("full-leave")

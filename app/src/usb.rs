@@ -12,15 +12,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::look::{card, row, value};
 use crate::sure::ask_first;
-use crate::Microman;
+use crate::{Microman, icon};
 
 /// usbipd-win. Another version: change all four, and try a real device.
 const VERSION: &str = "5.3.0";
@@ -32,11 +34,63 @@ const PORT: u16 = 3240;
 /// How many a VM can have at a time.
 pub const MOST: usize = 6;
 
+/// A device that was added to a VM.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Own {
+    /// What Windows calls this very device. With its serial number, if it has one.
+    pub instance: String,
+    pub name: String,
+    pub id: String,
+    /// Connects again when the VM has restarted, or was shut down and started.
+    pub after_vm: bool,
+    /// Connects at the VM's first start after this PC has restarted.
+    pub after_pc: bool,
+    /// The Windows login (`session`) it was last connected in.
+    pub session: String,
+}
+
+impl Own {
+    /// Whether it connects by itself when the VM starts in this login.
+    pub fn wanted(&self, session: &str) -> bool {
+        if self.session == session { self.after_vm } else { self.after_pc }
+    }
+}
+
+/// The time of this login to Windows. After a restart of the PC it is another
+/// one, also when Windows only pretended to shut down (fast startup).
+pub fn session() -> String {
+    #[cfg(feature = "driver")]
+    if let Ok(text) = std::env::var("MICROMAN_TEST_SESSION") {
+        return text;
+    }
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::Authentication::Identity::{LsaFreeReturnBuffer, LsaGetLogonSessionData};
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TokenStatistics};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: each result is only read after its call succeeded, and freed once.
+    unsafe {
+        let (mut token, mut about, mut size) = (std::ptr::null_mut(), std::mem::zeroed::<TOKEN_STATISTICS>(), 0);
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return String::new();
+        }
+        let read = GetTokenInformation(token, TokenStatistics, (&raw mut about).cast(), size_of::<TOKEN_STATISTICS>() as u32, &mut size);
+        CloseHandle(token);
+        let mut data = std::ptr::null_mut();
+        if read == 0 || LsaGetLogonSessionData(&about.AuthenticationId, &mut data) != 0 || data.is_null() {
+            return String::new();
+        }
+        let time = (&raw const (*data).LogonTime).read_unaligned();
+        LsaFreeReturnBuffer(data.cast());
+        time.to_string()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     /// Where it is plugged in, such as "1-4". What usbipd calls it.
     pub bus: String,
     pub name: String,
+    pub instance: String,
     /// Such as "046d:c52b".
     pub id: String,
     /// The user allowed that it leaves Windows.
@@ -58,12 +112,13 @@ fn read(text: &[u8]) -> Result<Vec<Device>> {
         let bus = d["BusId"].as_str().filter(|b| is_bus(b))?;
         let instance = d["InstanceId"].as_str().unwrap_or_default().to_lowercase();
         let part = |key: &str| instance.split_once(key).map(|(_, r)| r.chars().take(4).collect::<String>()).unwrap_or_default();
-        Some(Device {
+        (!instance.is_empty()).then(|| Device {
             bus: bus.into(),
             name: d["Description"].as_str().filter(|n| !n.is_empty()).unwrap_or("USB device").into(),
             id: format!("{}:{}", part("vid_"), part("pid_")),
             shared: full("PersistedGuid"),
             taken: full("ClientIPAddress"),
+            instance: instance.clone(),
         })
     }).collect();
     devices.sort_by_key(|d| d.bus.split('-').map(|n| n.parse().unwrap_or(0u32)).collect::<Vec<_>>());
@@ -80,7 +135,7 @@ fn program() -> Option<PathBuf> {
 }
 
 /// The devices of this PC, or nothing without usbipd-win.
-fn list() -> Result<Option<Vec<Device>>> {
+pub fn list() -> Result<Option<Vec<Device>>> {
     let Some(program) = program() else { return Ok(None) };
     // The tests have a file with the answer.
     if program.extension().is_some_and(|e| e == "json") {
@@ -274,87 +329,274 @@ impl Microman {
         .detach();
     }
 
+    /// Adds a device to a VM, and connects it if the VM runs.
+    fn choose_usb(&mut self, name: &str, device: &Device, cx: &mut Context<Self>) {
+        let Some(i) = self.at(name).filter(|_| !self.locked(name)) else { return };
+        self.machines[i].vm.usb = true;
+        let own = Own { instance: device.instance.clone(), name: device.name.clone(), id: device.id.clone(), after_vm: true, after_pc: true, session: session() };
+        self.adjust(name, cx, |s| {
+            s.vm.usb = true;
+            if s.usb.iter().all(|d| d.instance != own.instance) {
+                s.usb.push(own);
+            }
+        });
+        if self.machines[i].running {
+            self.connect_usb(name, device, cx);
+        } else if !device.shared {
+            // Then it can connect by itself when the VM starts.
+            self.share_usb(&device.bus, cx, |_, _| ());
+        }
+    }
+
     fn connect_usb(&mut self, name: &str, device: &Device, cx: &mut Context<Self>) {
-        let request = json!({ "op": "usb", "bus": device.bus, "name": device.name });
+        let request = json!({ "op": "usb", "bus": device.bus, "name": device.name, "instance": device.instance });
         if device.shared {
             return self.ask_vm(name, request, cx);
         }
-        let (name, bus) = (name.to_owned(), device.bus.clone());
+        let name = name.to_owned();
+        self.share_usb(&device.bus, cx, move |this, cx| this.ask_vm(&name, request, cx));
+    }
+
+    /// Windows asks the user, once for every device.
+    fn share_usb(&mut self, bus: &str, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
+        let bus = bus.to_owned();
         self.usb_work("Waiting for your OK to Windows' question", cx, move || {
             ensure!(is_bus(&bus), "\"{bus}\" is no USB port");
             elevated(&program().context("usbipd-win is not installed")?, &format!("bind --busid {bus}"))
-        }, move |this, cx| this.ask_vm(&name, request, cx));
+        }, then);
     }
 
-    pub fn usb_card(&self, i: usize, locked: bool, cx: &mut Context<Self>) -> Div {
+    fn remove_usb(&mut self, name: &str, instance: &str, cx: &mut Context<Self>) {
+        let Some(i) = self.at(name).filter(|_| !self.locked(name)) else { return };
+        let bus = self.usb.devices.iter().flatten().find(|d| d.instance == instance).map(|d| d.bus.clone());
+        if let Some(bus) = bus.filter(|b| self.machines[i].status.usb.contains(b)) {
+            self.ask_vm(name, json!({ "op": "usb-away", "bus": bus }), cx);
+        }
+        let last = self.machines[i].saved.usb.iter().all(|d| d.instance == instance);
+        // Without devices it needs no USB controller either, from its next start.
+        self.machines[i].vm.usb &= !last;
+        self.adjust(name, cx, |s| {
+            s.usb.retain(|d| d.instance != instance);
+            s.vm.usb &= !last;
+        });
+    }
+
+    /// Opens the list of this PC's devices, to pick one for the VM.
+    pub fn pick_usb(app: Entity<Self>, name: String, window: &mut Window, cx: &mut App) {
+        window.defer(cx, move |window, cx| {
+            let title = format!("USB devices for {name}");
+            let form = cx.new(|cx| {
+                let _changes = cx.observe(&app, |_, _, cx| cx.notify());
+                // A device that is plugged in now shows, too.
+                let look = app.downgrade();
+                let _looking = cx.spawn(async move |_, cx| {
+                    while look.update(cx, |app, cx| app.look_for_usb(cx)).is_ok() {
+                        cx.background_executor().timer(Duration::from_millis(2100)).await;
+                    }
+                });
+                Picker { app, name, picked: String::new(), _changes, _looking }
+            });
+            window.open_dialog(cx, move |dialog, _, _| dialog.title(title.clone()).w(px(560.)).child(form.clone()));
+        });
+    }
+
+    /// In the bar above the screen of a VM.
+    pub fn usb_button(&self, name: &str, place: &str, cx: &Context<Self>) -> Option<Button> {
+        let m = self.machines.iter().find(|m| m.vm.name == name && m.running && !self.locked(name))?;
+        if m.vm.is_iso() && !m.vm.virtio {
+            return None;
+        }
+        let (app, name) = (cx.entity(), name.to_owned());
+        let button = Button::new(SharedString::from(format!("usb-{place}-{name}"))).icon(icon("usb")).ghost().selected(!m.status.usb.is_empty());
+        let button = if place == "tile" { button.xsmall() } else { button.small() };
+        Some(button.accessibility_label(format!("USB devices of {name}")).tooltip("USB devices").on_click(move |_, window, cx| Self::pick_usb(app.clone(), name.clone(), window, cx)))
+    }
+
+    /// A device that was added to a VM. `list`: among those of other VMs.
+    fn own_usb(&self, i: usize, n: usize, list: bool, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
-        let vm = self.machines[i].vm.clone();
-        let running = self.machines[i].running;
-        let mut rows = vec![
-            row("usb", "USB devices", "Plug devices of this PC into the VM || Off for a new VM. The VM then has a USB controller, which is one more thing between it and the PC, so leave it off where you do not need it", &t).child(
-                Switch::new("usb").checked(vm.usb).disabled(locked).accessibility_label("USB devices").on_click(cx.listener(move |this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.set_vm(Some(i), cx, |vm| vm.usb = on);
-                })),
-            ),
-        ];
-        if !vm.usb {
-            return card("USB", &t, rows);
-        }
-        if vm.is_iso() && !vm.virtio {
-            rows.push(row("info", "Needs the fast virtual hardware", "Choose Fast (virtio) above", &t));
-            return card("USB", &t, rows);
-        }
-        // This only draws, so the looking comes after it.
+        let m = &self.machines[i];
+        let own = m.saved.usb[n].clone();
+        let (name, running, busy) = (m.vm.name.clone(), m.running, !self.usb.busy.is_empty());
+        let now = self.usb.devices.iter().flatten().find(|d| d.instance == own.instance).cloned();
+        let here = now.as_ref().is_some_and(|d| m.status.usb.contains(&d.bus));
+        let about = match &now {
+            Some(_) if here => "Connected",
+            Some(d) if d.taken => "In use by another VM",
+            Some(_) => "Not connected",
+            None if self.usb.looked.is_none() => "",
+            None => "Not plugged in",
+        };
+        let place = now.as_ref().map(|d| format!(". Port {}", d.bus)).unwrap_or_default();
+        let key = |what: &str| SharedString::from(format!("usb-{what}-{name}-{}", own.instance));
+        // The list has the same device once for every VM it was added to.
+        let of = if list { format!("{} of {name}", own.name) } else { own.name.clone() };
+        let option = |what: &'static str, label: &'static str, tip: &'static str, on: bool, set: fn(&mut Own, bool)| {
+            let (vm, instance) = (name.clone(), own.instance.clone());
+            Checkbox::new(key(what)).checked(on).label(label).tooltip(tip).accessibility_label(format!("{label}: {of}")).on_click(cx.listener(move |this, on: &bool, _, cx| {
+                let on = *on;
+                this.adjust(&vm, cx, |s| s.usb.iter_mut().filter(|d| d.instance == instance).for_each(|d| set(d, on)));
+                cx.notify();
+            }))
+        };
+        let vm_too = option("vm", "Reconnect after VM restart", "Connect it again when the VM has restarted, or was shut down and started", own.after_vm, |d, on| d.after_vm = on);
+        let pc_too = option("pc", "Reconnect after PC restart", "Connect it when the VM starts for the first time after this PC has restarted, or you have signed in again", own.after_pc, |d, on| d.after_pc = on);
+        let vm = name.clone();
+        let button = match now {
+            Some(d) if here => Button::new(key("out")).label("Disconnect").accessibility_label(format!("Disconnect {of}")).small().w(px(92.)).tooltip("Close or eject it in the VM first").on_click(cx.listener(move |this, _, _, cx| this.ask_vm(&vm, json!({ "op": "usb-away", "bus": d.bus }), cx))),
+            now => {
+                let able = running && !busy && now.as_ref().is_some_and(|d| !d.taken) && m.status.usb.len() < MOST;
+                Button::new(key("in")).label("Connect").accessibility_label(format!("Connect {of}")).small().w(px(92.)).disabled(!able).tooltip(if running { "Windows lets go of it until it is disconnected" } else { "Start the VM first" }).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(d) = &now {
+                        this.connect_usb(&vm, d, cx);
+                    }
+                }))
+            }
+        };
+        let (vm, instance, device) = (name.clone(), own.instance.clone(), own.name.clone());
+        let remove = Button::new(key("remove")).icon(icon("x")).ghost().small().accessibility_label(format!("Remove {of}")).tooltip("Remove it from the VM").on_click(cx.listener(move |_, _, window, cx| {
+            let (vm, instance) = (vm.clone(), instance.clone());
+            ask_first(cx.entity(), format!("Remove {device} from {vm}?"), "Nothing on the device is changed. If it is connected, Windows gets it back, so eject it in the VM first.", "Remove", window, cx, move |this, _, cx| this.remove_usb(&vm, &instance, cx));
+        }));
+        let about = if list { format!("{name}. {about}{place} || {}", own.id) } else { format!("{about}{place} || {}", own.id) };
+        row("usb", own.name.clone(), about, &t).child(v_flex().flex_none().gap_1().child(vm_too).child(pc_too)).child(button).child(remove)
+    }
+
+    /// What hardware of this PC the VMs have.
+    pub fn hardware_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme().clone();
         cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.look_for_usb(cx))).detach();
-        let busy = !self.usb.busy.is_empty();
-        let has: Vec<_> = self.machines[i].status.usb.clone();
-        match &self.usb.devices {
-            None if self.usb.looked.is_none() => {}
-            None => rows.push(
+        let vms: Vec<_> = (0..self.machines.len()).filter(|i| !self.machines[*i].vm.master && !self.locked(&self.machines[*i].vm.name)).collect();
+        let mut rows: Vec<_> = vms.iter().flat_map(|i| (0..self.machines[*i].saved.usb.len()).map(move |n| (*i, n))).map(|(i, n)| self.own_usb(i, n, true, cx)).collect();
+        if rows.is_empty() {
+            rows.push(row("info", "No VM has a USB device", "Add one under Hardware on the VM's page", &t));
+        }
+        if self.machines.iter().any(|m| self.locked(&m.vm.name)) {
+            rows.push(row("lock", "Locked VMs are left out", "Unlock a VM to see its devices", &t));
+        }
+        rows.extend(self.usb_state(&t, cx));
+        let added = |d: &Device| vms.iter().any(|i| self.machines[*i].saved.usb.iter().any(|o| o.instance == d.instance));
+        let mut others: Vec<_> = self.usb.devices.iter().flatten().filter(|d| !added(d)).map(|d| {
+            row("usb", d.name.clone(), format!("Port {}, {}", d.bus, d.id), &t).child(value(if d.taken { "In use" } else { "In Windows" }, &t))
+        }).collect();
+        if others.is_empty() {
+            let (name, about) = if self.usb.devices.is_none() && self.usb.looked.is_some() { ("The devices of this PC cannot be listed", "Add a USB device to a VM, and usbipd-win is offered") } else { ("No other devices", "") };
+            others.push(row("info", name, about, &t));
+        }
+        let body = v_flex().gap_6().child(card("USB devices of the VMs", &t, rows)).child(card("Other USB devices of this PC", &t, others));
+        crate::page("Hardware", div(), body, &t)
+    }
+
+    pub fn usb_card(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let m = &self.machines[i];
+        let name = m.vm.name.clone();
+        if m.vm.is_iso() && !m.vm.virtio {
+            return card("USB devices", &t, vec![row("info", "Needs the fast virtual hardware", "Choose Fast (virtio) above", &t)]);
+        }
+        let mut rows = vec![];
+        if !m.saved.usb.is_empty() {
+            // This only draws, so the looking comes after it.
+            cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.look_for_usb(cx))).detach();
+        }
+        rows.extend((0..m.saved.usb.len()).map(|n| self.own_usb(i, n, false, cx)));
+        rows.extend(self.usb_state(&t, cx));
+        rows.push(row("plus", "Add a USB device", "Pick one that is plugged into this PC || The VM gets a USB controller with its first device. That is one more thing between it and the PC, so add devices only where you need them", &t).child(
+            Button::new("add-usb").label("Add").accessibility_label("Add a USB device").small().on_click(cx.listener(move |_, _, window, cx| Self::pick_usb(cx.entity(), name.clone(), window, cx))),
+        ));
+        card("USB devices", &t, rows)
+    }
+
+    /// What it waits for, or what went wrong.
+    fn usb_state(&self, t: &Theme, cx: &Context<Self>) -> Option<Div> {
+        if !self.usb.busy.is_empty() {
+            return Some(row("loader", self.usb.busy.clone(), "", t));
+        }
+        let app = cx.entity();
+        (!self.usb.error.is_empty()).then(|| row("triangle-alert", "USB does not work", self.usb.error.clone(), t).child(Button::new("usb-again").label("Try again").small().on_click(move |_, _, cx| app.update(cx, |this, cx| {
+            this.usb.error.clear();
+            this.usb.looked = None;
+            this.look_for_usb(cx);
+            cx.notify();
+        }))))
+    }
+}
+
+/// This PC's devices, to pick one for a VM.
+struct Picker {
+    app: Entity<Microman>,
+    name: String,
+    /// The device's `instance`.
+    picked: String,
+    _changes: Subscription,
+    _looking: Task<()>,
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme().clone();
+        let state = self.app.update(cx, |app, cx| app.usb_state(&t, cx));
+        let app = self.app.read(cx);
+        let Some(m) = app.machines.iter().find(|m| m.vm.name == self.name && !app.locked(&self.name)) else { return div().child("The VM is locked.") };
+        let (running, has, own) = (m.running, m.status.usb.clone(), m.saved.usb.clone());
+        let (busy, looked, devices) = (!app.usb.busy.is_empty(), app.usb.looked.is_some(), app.usb.devices.clone());
+        let missing = looked && devices.is_none();
+        let devices = devices.unwrap_or_default();
+        let mut rows = vec![];
+        if missing {
+            let main = self.app.clone();
+            rows.push(
                 row("download", "usbipd-win", format!("Version {VERSION}, a program of its own || Windows lets go of a USB device only for a driver, and this program has one that is signed for Secure Boot. It comes from its own project on GitHub. {} needs it only for USB. Some anti-cheat programs may object to its driver. It opens a port to the PCs near you, which is closed again here. WSL needs that port for USB: turn on the firewall rule usbipd if you use that", crate::brand::NAME), &t).child(
-                    Button::new("install-usbipd").label("Install").small().disabled(busy).on_click(cx.listener(|_, _, window, cx| {
-                        ask_first(cx.entity(), format!("Install usbipd-win {VERSION}?"), "It is made by the usbipd-win project, not by us, and adds two signed drivers to Windows. Windows asks for your permission next.", "Install", window, cx, |this, _, cx| {
+                    Button::new("install-usbipd").label("Install").small().disabled(busy).on_click(move |_, window, cx| {
+                        ask_first(main.clone(), format!("Install usbipd-win {VERSION}?"), "It is made by the usbipd-win project, not by us, and adds two signed drivers to Windows. Windows asks for your permission next.", "Install", window, cx, |this, _, cx| {
                             this.usb_work("Installing usbipd-win", cx, install, |_, _| ());
                         });
-                    })),
+                    }),
                 ),
-            ),
-            Some(devices) => {
-                let devices = devices.clone();
-                if devices.is_empty() {
-                    rows.push(row("info", "Nothing is plugged in", "Plug in a device and it shows here", &t));
-                }
-                for d in devices {
-                    let here = has.contains(&d.bus);
-                    let about = if here { "In this VM" } else if d.taken { "In another VM" } else { "In Windows" };
-                    let line = row("usb", d.name.clone(), format!("{about}. Port {}, {}", d.bus, d.id), &t);
-                    let (name, label) = (vm.name.clone(), format!("{} {}", if here { "Disconnect" } else { "Connect" }, d.name));
-                    rows.push(if here {
-                        line.child(Button::new(SharedString::from(format!("usb-{}", d.bus))).label("Disconnect").accessibility_label(label).small().tooltip("Close or eject it in the VM first").on_click(cx.listener(move |this, _, _, cx| this.ask_vm(&name, json!({ "op": "usb-away", "bus": d.bus }), cx))))
-                    } else if d.taken {
-                        line.child(value("In use", &t))
-                    } else {
-                        line.child(Button::new(SharedString::from(format!("usb-{}", d.bus))).label("Connect").accessibility_label(label).small().disabled(busy || !running || has.len() >= MOST).tooltip(if running { "Windows lets go of it until it is disconnected" } else { "Start the VM first" }).on_click(cx.listener(move |_, _, window, cx| {
-                            let (name, d) = (name.clone(), d.clone());
-                            let text = "Windows lets go of it, and the VM can do anything with it. Do not choose the keyboard or mouse you work with. Close files that are open on it first.";
-                            ask_first(cx.entity(), format!("Connect {} to {name}?", d.name), text, "Connect", window, cx, move |this, _, cx| this.connect_usb(&name, &d, cx));
-                        })))
-                    });
-                }
-            }
+            );
+        } else if looked && devices.is_empty() {
+            rows.push(row("info", "Nothing is plugged in", "Plug in a device and it shows here", &t));
         }
-        if busy {
-            rows.push(row("loader", self.usb.busy.clone(), "", &t));
-        } else if !self.usb.error.is_empty() {
-            rows.push(row("triangle-alert", "USB does not work", self.usb.error.clone(), &t).child(Button::new("usb-again").label("Try again").small().on_click(cx.listener(|this, _, _, cx| {
-                this.usb.error.clear();
-                this.usb.looked = None;
-                this.look_for_usb(cx);
-                cx.notify();
-            }))));
+        for d in &devices {
+            let here = has.contains(&d.bus);
+            let about = if here { "In this VM" } else if d.taken { "In use by another VM" } else if own.iter().any(|o| o.instance == d.instance) { "Added, not connected" } else { "In Windows" };
+            let (on, instance) = (self.picked == d.instance, d.instance.clone());
+            rows.push(
+                row("usb", d.name.clone(), format!("{about}. Port {}, {}", d.bus, d.id), &t)
+                    .when(on, |r| r.bg(t.list_active))
+                    .child(if d.taken && !here { value("In use", &t).into_any_element() } else {
+                        Button::new(SharedString::from(format!("pick-{}", d.instance))).label(if on { "Picked" } else { "Pick" }).accessibility_label(format!("Pick {}", d.name)).small().selected(on).on_click(cx.listener(move |this, _, _, cx| {
+                            this.picked = instance.clone();
+                            cx.notify();
+                        })).into_any_element()
+                    }),
+            );
         }
-        card("USB", &t, rows)
+        rows.extend(state);
+        let picked = devices.into_iter().find(|d| d.instance == self.picked && (!d.taken || has.contains(&d.bus)));
+        let here = picked.as_ref().is_some_and(|d| has.contains(&d.bus));
+        let what = if here { "Disconnect" } else if running { "Connect" } else { "Add" };
+        let able = picked.is_some() && !busy && (here || has.len() < MOST);
+        v_flex()
+            .gap_4()
+            .text_sm()
+            .child(div().id("usb-devices").max_h(px(360.)).overflow_y_scroll().child(card("", &t, rows)))
+            .child(div().text_color(t.muted_foreground).child("Windows lets go of the device while it is connected, and the VM can do anything with it. Close its files first, and do not pick the keyboard or mouse you work with."))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("usb-close").label("Close").accessibility_label("Close the USB devices").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("usb-go").label(what).accessibility_label(format!("{what} the picked device")).primary().disabled(!able).on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(d) = picked.clone() else { return };
+                        let (app, name) = (this.app.clone(), this.name.clone());
+                        app.update(cx, |app, cx| if here { app.ask_vm(&name, json!({ "op": "usb-away", "bus": d.bus }), cx) } else { app.choose_usb(&name, &d, cx) });
+                        // Windows' question comes next, and its answer shows here.
+                        if here || d.shared {
+                            window.close_dialog(cx);
+                        }
+                    }))),
+            )
     }
 }
 
@@ -378,6 +620,14 @@ mod tests {
             ("2-1", "USB Mass Storage Device", "0781:5581", false, false),
         ]);
         assert!(read(b"no").is_err() && read(b"{}").is_err());
+    }
+
+    #[test]
+    fn connects_again_when_wanted() {
+        let own = |after_vm, after_pc| super::Own { instance: "a".into(), name: "a".into(), id: "a".into(), after_vm, after_pc, session: "1".into() };
+        assert!(own(true, false).wanted("1") && !own(true, false).wanted("2"));
+        assert!(!own(false, true).wanted("1") && own(false, true).wanted("2"));
+        assert!(!super::session().is_empty() && super::session() == super::session());
     }
 
     #[test]

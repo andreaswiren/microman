@@ -49,6 +49,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// The left side shows only icons.
     pub narrow: bool,
+    /// The overview is a table instead of cards.
+    pub overview_table: bool,
     /// Do not offer the Linux for terminals when it is not there.
     pub no_terminal_offer: bool,
     /// A name from THEMES, or "Custom".
@@ -109,6 +111,7 @@ impl Default for Settings {
             template_folder: main.join("Templates"),
             appearance: Appearance::Dark,
             narrow: false,
+            overview_table: false,
             no_terminal_offer: false,
             theme: THEMES[0].0.into(),
             custom: THEMES[0].1,

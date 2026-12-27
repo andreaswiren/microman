@@ -45,7 +45,32 @@ pub fn items(menu: PopupMenu, app: &Entity<Microman>, name: &str) -> PopupMenu {
     })
 }
 
+/// Start, and the four of them, for all VMs that are selected.
 impl Microman {
+    pub fn power_many(&self, names: &[String], cx: &Context<Self>) -> Vec<Button> {
+        let (on, off): (Vec<_>, Vec<_>) = names.iter().cloned().partition(|n| self.machines.iter().any(|m| m.vm.name == *n && m.running));
+        let none = on.is_empty();
+        let start = Button::new("start-many").label("Start").icon(icon("play")).small().accessibility_label("Start the selected VMs").disabled(off.is_empty()).on_click(cx.listener(move |this, _, _, cx| {
+            for name in &off {
+                this.start(name, cx);
+            }
+        }));
+        let ways = WAYS.iter().map(|way| {
+            let (app, on) = (cx.entity(), on.clone());
+            Button::new(SharedString::from(format!("{}-many", way.ask))).label(way.name).icon(icon(way.image)).small().tooltip(way.about).accessibility_label(format!("{} the selected VMs", way.name)).disabled(none).on_click(move |_, window, cx| {
+                let names = on.clone();
+                let ask = move |this: &mut Self, cx: &mut Context<Self>| names.iter().for_each(|n| this.ask_vm(n, json!({ "op": way.ask }), cx));
+                if !way.hard {
+                    return app.update(cx, |this, cx| ask(this, cx));
+                }
+                let text = format!("{}: {}. What is not saved in them is lost. Use this only if they no longer answer.", way.about, on.join(", "));
+                let title = format!("{} {} {}?", way.name, on.len(), if on.len() == 1 { "VM" } else { "VMs" });
+                sure(app.clone(), title, text, way.name, window, cx, move |this, _, cx| ask(this, cx));
+            })
+        });
+        std::iter::once(start).chain(ways).collect()
+    }
+
     /// All but "Shut down", which has a button that is also "Start".
     pub fn power_buttons(&self, name: &str, cx: &Context<Self>) -> Vec<Button> {
         let state = self.machines.iter().find(|m| m.vm.name == name).map(|m| m.status.state);

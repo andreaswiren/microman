@@ -62,11 +62,16 @@ Open **Hardware**, type a size next to **Another hard drive** and click **Add**.
 
 Windows only lets go of a USB device for a signed driver. That comes with **usbipd-win**, a free program of its own. {app} needs it only for this.
 
-1. Shut down the VM. Turn on **USB devices** under **Hardware**.
+1. Plug the device into the PC. Under **Hardware** on the VM's page, click **Add** next to **Add a USB device**.
 2. Click **Install** next to **usbipd-win**, if it is there, and answer Yes to Windows' question.
-3. Start the VM, plug in the device and click **Connect**. The first time, Windows asks once more.
+3. Pick the device and click **Connect**, or **Add** if the VM is off. The first time, Windows asks once more.
 4. Eject it in the VM before you click **Disconnect** or pull it out.
 
+- The USB button in the title bar of a running VM opens the same list.
+- Each device stays in the VM's list. **Reconnect after VM restart** connects it again when the VM has restarted or was started again. **Reconnect after PC restart** connects it at the VM's first start after the PC has restarted or you have signed in again.
+- **Settings**, **Hardware** lists which VM has which device, and what else is plugged in.
+- If a VM got its first device while it ran, shut it down and start it before you connect the device.
+- A device without a serial number is only known again in the same USB port.
 - While it is connected, Windows cannot use it. Do not connect the keyboard or mouse you work with.
 - Its driver is signed by Microsoft and works with Secure Boot. Some anti-cheat programs may still object. Remove usbipd-win in Windows' settings if one does.
 - usbipd-win opens a port to the PCs near you. {app} closes it when it installs the program. If you installed it yourself, turn off the firewall rule **usbipd**.
@@ -91,7 +96,9 @@ Type the new size next to **Disk** under **Hardware** and click **Save**. The VM
 
 ## Use several VMs at once
 
-- **Overview** shows every VM. Click a picture to open it large. Select up to six, then click **Open side by side**.
+- **Overview** shows every VM, as cards or as a table. The two buttons at the top right switch. The table shows the processors, memory, disk, network and USB devices of each VM.
+- Select VMs to start, shut down, reboot, reset or power off all of them at once. The box at the top of the table selects all. Reset and Power off lose what is not saved, so {app} asks first.
+- Click a picture to open it large, or select up to six running VMs and click **Open side by side**.
 - **Workspace** shows their screens in one window. Drag the line between two screens to resize them. Drag a title bar to move a screen.
 - Drag a VM or a remote desktop from the left side into **Workspace**. A marker shows where it lands: at an edge of a screen it goes beside, above or below it, and in the middle it takes its place. A VM that is off is started. **Show in the workspace** in its right-click menu does the same without dragging.
 - Click the arrow button in a title bar to move the screen to its own window. **Put back** returns it.

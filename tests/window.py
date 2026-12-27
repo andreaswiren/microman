@@ -15,7 +15,7 @@ from screens import App
 SHOTS = ROOT + "/build/shots"
 
 
-GROUPS = {"Apps": "Settings", "Templates": "Settings", "ISO files": "Settings", "Activity": "Networks", "Program access": "Networks"}
+GROUPS = {"Apps": "Settings", "Templates": "Settings", "ISO files": "Settings", "Hardware": "Settings", "Activity": "Networks", "Program access": "Networks"}
 
 
 class Window(App):
@@ -25,13 +25,6 @@ class Window(App):
         os.makedirs(f"{SHOTS}/{shots}", exist_ok=True)
         settings = {"image_folder": os.path.abspath(test_system()), "main_folder": data, "vm_folder": data + "/VMs", "backup_folder": data + "/Backups", "template_folder": data + "/Templates", "no_terminal_offer": True, **(settings or {})}
         super().__init__(APP, [], f"{SHOTS}/{shots}", data=data, settings=settings, **more)
-
-    def labels(self):
-        """All that shows, as one text. A label is otherwise only found whole."""
-        self.p.stdin.write('click label:"no such label"\n'), self.p.stdin.flush()
-        while not (line := self.p.stdout.readline()).startswith("{"):
-            assert line, "Microman stopped"
-        return json.loads(line).get("error", "")
 
     def has(self, text):
         self.p.stdin.write(f'find label:"{text}"\n'), self.p.stdin.flush()
@@ -1996,38 +1989,97 @@ def two():
 
 
 def usb():
-    """A USB disk that does not exist, from the list into a VM and out again."""
-    import json, tempfile
+    """A USB disk that does not exist: added to a VM, connected, and there again after restarts."""
     from usb_devices import Server
     server = Server()
     listing = os.path.join(tempfile.mkdtemp(prefix="mm-"), "usb.json")
     tell = lambda: open(listing, "w").write(server.listing())
     tell()
-    os.environ.update(MICROMAN_TEST_USB=listing, MICROMAN_TEST_USB_PORT=str(server.port))
-    w = Window(shots="usb")
+    os.environ.update(MICROMAN_TEST_USB=listing, MICROMAN_TEST_USB_PORT=str(server.port), MICROMAN_TEST_SESSION="1")
+    data = tempfile.mkdtemp(prefix="mm-")
+    w = Window(data=data, shots="usb")
+    own = lambda: w.saved("Box")["usb"]
+    def inside(vm, most=20):
+        """The list has to say who has it, as usbipd's does."""
+        return until(lambda: (tell(), "1-1" in server.taken)[1], most) and until(lambda: "Test disk" in vm.run("lsblk -no MODEL"), 15)
+    def off(vm):
+        vm.ask("shutdown")
+        return until(lambda: (tell(), not glob.glob(data + "/run/*/vm.sock"))[1], 40)
+    def on():
+        w.click("Start", wait=300)
+        w.known = {}
+        return w.inside("Box").until("running", 90)
     try:
         w.do('click label:"New VM" nth=1', "wait 600", 'click label:"Name of the new VM"', 'type "Box"', "wait 300")
         w.click("Create VM", wait=1500), until(lambda: os.path.exists(w.folder("Box") + "/vm.json")), w.do("wait 800")
         w.row(0), w.click("Hardware", wait=800)
-        check("USB is off for a new VM", not w.saved("Box")["vm"]["usb"] and not w.has("Connect Test disk"))
-        w.click("USB devices", wait=2500), w.shot("on")
-        check("the devices show when it is on", w.saved("Box")["vm"]["usb"] and w.has("Connect Test disk") and w.has("Connect Test mouse"))
-        w.click("Start", wait=300)
-        vm = w.inside("Box").until("running", 90)
-        w.do("wait 1500"), w.click("Hardware", wait=800), w.click("Connect Test disk", wait=700), w.shot("ask")
-        w.click("Confirm Connect", wait=1500)
-        check("it is in the VM", until(lambda: "1-1" in server.taken, 10) and until(lambda: "sd" in vm.run("lsblk -no NAME,MODEL | grep 'Test disk'"), 15), vm.run("lsblk"))
-        tell(), w.do("wait 3000"), w.shot("in")
+        check("a new VM has no USB devices", not w.saved("Box")["vm"]["usb"] and own() == [])
+        w.click("Add a USB device", wait=2500), w.shot("pick")
+        check("the devices of the PC show", w.has("Pick Test disk") and w.has("Pick Test mouse"))
+        w.click("Pick Test disk"), w.shot("picked"), w.click("Add the picked device", wait=1200), w.shot("added")
+        check("one is added to the VM", w.saved("Box")["vm"]["usb"] and [d["name"] for d in own()] == ["Test disk"] and w.has("Remove Test disk"), own())
+        vm = on()
+        check("it connects when the VM starts", inside(vm), vm.run("lsblk"))
+        w.do("wait 3000"), w.click("Hardware", wait=2500), w.shot("in")
+        check("which the VM's page says", w.has("Disconnect Test disk"))
         w.click("Disconnect Test disk", wait=1500)
         check("and out again", until(lambda: not server.taken, 10) and until(lambda: "Test disk" not in vm.run("lsblk -no MODEL"), 10))
-        tell(), w.do("wait 3000"), w.shot("out")
-        check("it can be connected again", w.has("Connect Test disk"))
-        vm.ask("shutdown"), until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40)
+        tell(), w.click("Go to Workspace", wait=2500), w.click("USB devices of Box", wait=2500), w.click("Pick Test mouse"), w.shot("title")
+        w.click("Connect the picked device", wait=1500)
+        check("the button in the title bar connects another", until(lambda: "1-3" in server.taken, 10) and until(lambda: "Test mouse" in vm.run("cat /proc/bus/input/devices"), 10) and len(own()) == 2, own())
+        tell(), w.click("Go to Hardware", wait=3000), w.shot("list")
+        check("Settings says which VM has what", w.has("Connect Test disk of Box") and w.has("Disconnect Test mouse of Box"))
+        w.click("Reconnect after VM restart: Test mouse of Box", wait=600)
+        check("the choice is kept", [d["after_vm"] for d in own()] == [True, False], own())
+        vm.ask("reboot")
+        check("after a restart of the VM only the disk is back", until(lambda: (tell(), "1-1" in server.taken)[1], 60) and (time.sleep(8), "1-3" not in server.taken)[1], server.taken)
+        w.click("Reconnect after PC restart: Test disk of Box", wait=600)
+        check("it shuts down", off(vm))
+        # As if the PC had restarted: another login to Windows.
+        w.close(), os.environ.update(MICROMAN_TEST_SESSION="2")
+        w = Window(data=data, shots="usb")
+        w.do("wait 1500"), w.row(0)
+        vm = on()
+        check("after a restart of the PC only the mouse is back", until(lambda: (tell(), "1-3" in server.taken)[1], 20) and (time.sleep(6), "1-1" not in server.taken)[1], server.taken)
+        w.click("Hardware", wait=2500), w.click("Remove Test disk", wait=700), w.click("Confirm Remove", wait=900)
+        check("a device can be removed from the VM", [d["name"] for d in own()] == ["Test mouse"], own())
+        off(vm)
     finally:
-        w.close(), clear(w.data), shutil.rmtree(os.path.dirname(listing), ignore_errors=True)
+        w.end(), clear(data), shutil.rmtree(os.path.dirname(listing), ignore_errors=True)
 
 
-PARTS = {"usb": usb, "speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "plasma": plasma, "cachyos": cachyos, "cachyos_cosmic": cachyos_cosmic, "debian_cosmic": debian_cosmic, "omarchy": omarchy, "ubuntu": ubuntu, "winserver": windows_choice, "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
+def overview():
+    """The overview as a table, and what is done to several VMs at once."""
+    w = Window(shots="overview")
+    names = ["Ant", "Bee"]
+    try:
+        for n, name in enumerate(names):
+            w.click("Go to Overview"), w.do(f'click label:"New VM" nth={1 - n}', "wait 600", 'click label:"Name of the new VM"', f'type "{name}"', "wait 300")
+            w.click("Create VM", wait=1500), until(lambda: os.path.exists(w.folder(name) + "/vm.json")), w.do("wait 800")
+        w.click("Go to Overview", wait=700), w.shot("cards"), w.click("Show as a table", wait=600), w.shot("table")
+        check("the table has every VM", w.has("State of Ant: Shut down") and w.has("State of Bee: Shut down"), w.labels())
+        w.click("Select all VMs"), w.shot("picked"), w.click("Start the selected VMs", wait=1500)
+        vms = [w.inside(names[0])]
+        until(lambda: len(glob.glob(w.data + "/run/*/vm.sock")) == 2)
+        vms.append(w.inside(names[1]))
+        [vm.until("running", 120) for vm in vms]
+        check("both start", True)
+        w.do("wait 6000"), w.shot("running")
+        check("the table says so", w.has("State of Ant: Running") and w.has("State of Bee: Running"), w.labels())
+        starts = [vm.run("cat /proc/sys/kernel/random/boot_id") for vm in vms]
+        w.click("Reset the selected VMs", wait=700), w.shot("ask"), w.sure("Reset")
+        again = lambda vm, old: until(lambda: vm.status.get("state") == "running" and vm.run("cat /proc/sys/kernel/random/boot_id") not in ("", old), 90)
+        check("both are reset", all([again(vm, old) for vm, old in zip(vms, starts)]))
+        w.click("Select Bee", "Shut down the selected VMs")
+        check("only the selected one shuts down", until(lambda: len(glob.glob(w.data + "/run/*/vm.sock")) == 1, 60) and until(lambda: w.has("State of Ant: Running") != w.has("State of Bee: Running"), 5), w.labels())
+        w.click("Select all VMs", wait=600), w.click("Power off the selected VMs", wait=700), w.sure("Power off")
+        check("power off ends the rest", until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 30))
+        w.click("Show as cards", wait=600), w.shot("back")
+    finally:
+        w.close(), clear(w.data)
+
+
+PARTS = {"usb": usb, "overview": overview, "speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "plasma": plasma, "cachyos": cachyos, "cachyos_cosmic": cachyos_cosmic, "debian_cosmic": debian_cosmic, "omarchy": omarchy, "ubuntu": ubuntu, "winserver": windows_choice, "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

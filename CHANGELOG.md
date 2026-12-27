@@ -6,8 +6,12 @@
   **Omarchy**. Debian 13 can have the **COSMIC** desktop too.
 - **Windows Server 2025 and 2022** can install themselves from Microsoft's evaluation, with the
   drivers and the guest agent. Not tried with Microsoft's files yet.
-- **USB devices** of the PC can be connected to a VM, under **Hardware**. It is off until you turn it on,
-  and needs usbipd-win, which Microman offers to install. Not tried with a real device yet.
+- **USB devices** of the PC can be added to a VM one by one, under **Hardware** or with the USB button in
+  its title bar. For each you choose whether it connects again after a restart of the VM and of the PC.
+  It needs usbipd-win, which Microman offers to install. Not tried with a real device yet.
+- **Settings**, **Hardware** lists which VM has which USB device.
+- **Overview** can be a table with what each VM uses. Several VMs can be started, shut down, rebooted,
+  reset or powered off at once.
 - The shared folder said "Key has been revoked" for some files. That is fixed.
 - A VM without a shared folder no longer lists that as a failed service.
 

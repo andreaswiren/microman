@@ -91,7 +91,7 @@ fn ceiling(v: f64) -> f64 {
     [1., 2., 5., 10.].into_iter().map(|n| n * ten).find(|n| *n >= v).unwrap_or(10. * ten)
 }
 
-fn speed(mb: f64) -> String {
+pub fn speed(mb: f64) -> String {
     match mb {
         m if m >= 10. => format!("{m:.0} MB/s"),
         m if m >= 1. => format!("{m:.1} MB/s"),

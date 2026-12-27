@@ -126,6 +126,8 @@ enum Page {
     Notes,
     Programs,
     Isos,
+    /// What hardware of this PC the VMs have.
+    Hardware,
     Templates,
     Apps,
     App(usize),
@@ -138,7 +140,7 @@ enum Page {
 /// Pages that share one row on the left. They have a menu of their own beside them.
 const GROUPS: [(&str, &[(&str, &str, Page)]); 2] = [
     ("Networks", &[("Networks", "network", Page::Networks), ("Activity", "activity", Page::Activity), ("Program access", "bot", Page::Programs)]),
-    ("Settings", &[("General", "settings", Page::Settings), ("Apps", "package", Page::Apps), ("Templates", "braces", Page::Templates), ("ISO files", "disc-3", Page::Isos)]),
+    ("Settings", &[("General", "settings", Page::Settings), ("Apps", "package", Page::Apps), ("Templates", "braces", Page::Templates), ("ISO files", "disc-3", Page::Isos), ("Hardware", "usb", Page::Hardware)]),
 ];
 
 struct Microman {
@@ -1133,6 +1135,7 @@ impl Render for Microman {
             Page::Notes => self.notes_page(cx),
             Page::Programs => self.programs_page(cx),
             Page::Isos => self.isos_page(cx),
+            Page::Hardware => self.hardware_page(cx),
             Page::Master(i) => self.master_page(i, cx),
             Page::Template => self.template_page(cx),
             Page::App(i) => self.app_page(i, cx),

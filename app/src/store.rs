@@ -106,6 +106,8 @@ pub struct Saved {
     pub created: i64,
     /// More hard drives.
     pub drives: Vec<crate::drives::Drive>,
+    /// USB devices of this PC that were added to it.
+    pub usb: Vec<crate::usb::Own>,
     /// Its console shows instead of its screen.
     pub headless: bool,
     /// How far a system is that installs itself (windows.rs).
@@ -138,6 +140,7 @@ impl Default for Saved {
             updated: 0,
             created: 0,
             drives: vec![],
+            usb: vec![],
             headless: false,
             auto: String::new(),
             job: false,

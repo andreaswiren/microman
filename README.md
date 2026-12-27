@@ -39,7 +39,8 @@ No system comes with it. At the first start Microman offers to download Alpine L
   LibreOffice, VS Code and Claude Code, and more apps to choose from.
 - **Windows Server 2025 and 2022**, which install themselves from Microsoft's evaluation.
 - **Changes while a VM runs**: more processors and memory, larger disks, drives in and out.
-- **USB devices** of the PC in a VM, as an option. It needs the separate program usbipd-win.
+- **USB devices** of the PC can be added to a VM one by one, and reconnect after a restart if you want. It needs the separate program usbipd-win.
+- **Overview** as cards or a table of what each VM uses, with start, shut down, reboot, reset and power off for several VMs at once.
 - **Your own systems** from ISO files, with a guided setup, UEFI, Secure Boot and a
   virtual TPM 2.0.
 - **Isolation:** the network of a VM blocks private and local addresses over IPv4 and

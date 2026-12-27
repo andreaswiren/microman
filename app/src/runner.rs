@@ -494,6 +494,10 @@ impl Runner {
             live.status.gpu = gpu && (!saved.vm.is_iso() || saved.vm.virtio);
             live.guest.clone()
         };
+        if saved.vm.usb && !saved.job && !saved.usb.is_empty() {
+            let (r, own) = (self.clone(), saved.usb.clone());
+            std::thread::spawn(move || r.plug_own(&own));
+        }
         let r = self.clone();
         if saved.vm.is_iso() {
             // Nobody in there tells us when it is up.
@@ -666,13 +670,43 @@ impl Runner {
         Ok(())
     }
 
+    /// The devices that connect by themselves when the VM starts.
+    fn plug_own(self: &Arc<Self>, own: &[crate::usb::Own]) {
+        let session = crate::usb::session();
+        for d in own.iter().filter(|d| d.wanted(&session)) {
+            let mut left = 8;
+            let why = loop {
+                let now = crate::usb::list().map(|l| l.unwrap_or_default().into_iter().find(|n| n.instance == d.instance));
+                let why = match now {
+                    Ok(None) => "it is not plugged in".into(),
+                    Ok(Some(n)) if !n.shared => "Windows has to allow it first. Connect it by hand once".into(),
+                    // This VM may just have had it, before it started again.
+                    Ok(Some(n)) if left > 0 && (n.taken || self.usb.lock().unwrap().iter().any(|(b, _)| *b == n.bus)) => {
+                        left -= 1;
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                    Ok(Some(n)) => match self.plug(&n.bus, &n.name, &n.instance) {
+                        Ok(()) => break None,
+                        Err(e) => format!("{e:#}"),
+                    },
+                    Err(e) => format!("{e:#}"),
+                };
+                break Some(why);
+            };
+            if let Some(why) = why {
+                self.log.say(&format!("USB device {} was not connected: {why}", d.name));
+            }
+        }
+    }
+
     /// A USB device of this PC, from usbipd-win to the engine.
-    fn plug(self: &Arc<Self>, bus: &str, name: &str) -> Result<()> {
+    fn plug(self: &Arc<Self>, bus: &str, name: &str, instance: &str) -> Result<()> {
         let plugged = bus;
         let saved = Saved::load(&self.folder)?;
-        ensure!(saved.vm.usb, "USB devices are off for this VM");
+        ensure!(saved.vm.usb, "add the device to this VM first");
         let engine = self.engine()?;
-        ensure!(engine.ask("qom-get", json!({ "path": "/machine/peripheral/usb", "property": "realized" })).is_ok(), "USB devices were turned on while the VM ran. Start it again first");
+        ensure!(engine.ask("qom-get", json!({ "path": "/machine/peripheral/usb", "property": "realized" })).is_ok(), "it is the first USB device of this VM, and was added while the VM ran. Shut down and start the VM, and then connect it");
         {
             let has = self.usb.lock().unwrap();
             ensure!(has.iter().all(|(b, _)| b != bus), "it is in this VM already");
@@ -699,7 +733,8 @@ impl Runner {
             // Unplugged, disconnected, or the VM ended.
             let _ = e.ask("device_del", json!({ "id": gone }));
             let end = Instant::now() + Duration::from_secs(10);
-            while e.ask("chardev-remove", json!({ "id": away })).is_err() && Instant::now() < end {
+            // Not when the whole engine is gone.
+            while e.ask("query-status", json!({})).is_ok() && e.ask("chardev-remove", json!({ "id": away })).is_err() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(200));
             }
             r.usb.lock().unwrap().retain(|(b, _)| *b != bus);
@@ -710,6 +745,7 @@ impl Runner {
             let _ = self.unplug(plugged);
             return Err(e);
         }
+        Saved::change(&self.folder, |s| s.usb.iter_mut().filter(|d| d.instance == instance).for_each(|d| d.session = crate::usb::session()))?;
         Ok(())
     }
 
@@ -1056,7 +1092,7 @@ impl Runner {
             }
             "grow" => self.grow(m["drive"].as_u64().unwrap_or(0) as u32, m["mb"].as_u64().unwrap_or(0))?,
             "add-drive" => self.add_drive(m["mb"].as_u64().unwrap_or(0))?,
-            "usb" => self.plug(m["bus"].as_str().unwrap_or_default(), m["name"].as_str().unwrap_or("the device"))?,
+            "usb" => self.plug(m["bus"].as_str().unwrap_or_default(), m["name"].as_str().unwrap_or("the device"), m["instance"].as_str().unwrap_or_default())?,
             "usb-away" => self.unplug(m["bus"].as_str().unwrap_or_default())?,
             "remove-drive" => self.remove_drive(m["drive"].as_u64().unwrap_or(0) as u32)?,
             "exec" if Saved::load(&self.folder)?.vm.is_iso() => {
