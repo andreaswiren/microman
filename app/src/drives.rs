@@ -91,7 +91,9 @@ pub fn has(saved: &mut Saved, drive: &Drive) {
 
 /// The way to a drive in the VM, as `$d`. A new one needs a moment to show.
 fn find(number: u32) -> String {
-    format!("for i in $(seq 30); do d=$(grep -lx {} /sys/block/*/serial | cut -d/ -f4); [ -z \"$d\" ] || break; sleep 0.1; done; ", id(number))
+    let look = "for s in /sys/block/sd*; do [ \"$(tail -c +5 $s/device/vpd_pg80 2>/dev/null)\" = ID ] && d=${s##*/}; done";
+    // A small Linux may not have the part for such drives in use yet.
+    format!("modprobe -q sd_mod; d=; for i in $(seq 50); do {}; [ -z \"$d\" ] || break; sleep 0.1; done; ", look.replace("ID", &id(number)))
 }
 
 /// Uses all of a disk that was made larger. 0 is the system's own.

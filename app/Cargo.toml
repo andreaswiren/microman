@@ -1,6 +1,6 @@
 [package]
 name = "microman"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 build = "build.rs"
@@ -29,8 +29,7 @@ zeroize = { version = "1", features = ["serde"] }
 smoltcp = { version = "0.13", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
 tar = { version = "0.4", default-features = false }
-zbus = { version = "5.19", features = ["p2p"] }
-zvariant = { version = "5", features = ["serde_bytes"] }
+zbus = { version = "6.9", features = ["p2p", "serde_bytes"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Security", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_NetManagement", "Win32_NetworkManagement_WNet", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_Networking_WinSock", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_Security_Cryptography",

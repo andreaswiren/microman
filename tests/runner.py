@@ -23,6 +23,8 @@ def test_system(folder=None):
     image, engine = folder + "/debian-13-test.qcow2", folder + "/engine-test"
     if not os.path.exists(image):
         os.link(ROOT + "/build/base.qcow2", image)
+    if os.path.lexists(engine) and not (os.path.exists(engine) and os.path.samefile(engine, ENGINE)):
+        os.rmdir(engine)  # Only the link, to another engine.
     if not os.path.exists(engine):
         subprocess.run(["cmd", "/c", "mklink", "/J", os.path.normpath(engine), os.path.normpath(ENGINE)], check=True, stdout=subprocess.DEVNULL)
     with open(folder + "/system.json", "w") as f:

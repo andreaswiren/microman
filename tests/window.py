@@ -752,7 +752,7 @@ def live(pin=False):
         file = w.folder(name) + "/drive-2.qcow2"
         check("it stays while a program uses it", os.path.exists(file) and len(w.saved(name)["drives"]) == 1 and vm.run("cat /mnt/drive-2/note") == "data")
         vm.run("pkill sleep"), w.click("Remove hard drive 2", wait=700), w.sure("Remove drive", 1500)
-        check("and goes when it is free", until(lambda: not os.path.exists(file), 25) and w.saved(name)["drives"] == [] and vm.run("ls /mnt; grep -c drive-2 /etc/fstab; ls /sys/block | grep -c vd") == "0\n1", vm.run("ls /mnt /sys/block"))
+        check("and goes when it is free", until(lambda: not os.path.exists(file), 25) and w.saved(name)["drives"] == [] and vm.run("ls /mnt; grep -c drive-2 /etc/fstab; ls /sys/block | grep -c '[vs]d'") == "0\n1", vm.run("ls /mnt /sys/block"))
         amount("New drive", "2"), w.click("Add hard drive", wait=1500)
         check("another takes its place", until(lambda: size().isdigit(), 30), size())
         vm.ask("reboot"), until(lambda: vm.status.get("state") != "running", 40), vm.until("running", 90)

@@ -24,7 +24,7 @@ use windows_sys::Win32::{
     Networking::WinSock::{SOCKET, WSADuplicateSocketW, WSAIoctl, WSAPROTOCOL_INFOW},
     System::Memory::{FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile, VirtualQuery},
 };
-use zbus::blocking::{Connection, Proxy, connection::Builder};
+use zbus::{Connection, Proxy, block_on, connection::{AuthMechanism, Builder}};
 
 const CONSOLE: &str = "/org/qemu/Display1/Console_0";
 const LISTENER: &str = "/org/qemu/Display1/Listener";
@@ -376,20 +376,20 @@ enum Input {
 /// the window slow. Ends with the `Screen`.
 fn send(connection: Connection, queue: Receiver<Input>) {
     let call = |interface: &str, method: &str, body: &dyn Fn(&Proxy, &str) -> zbus::Result<()>| {
-        Proxy::new(&connection, "org.qemu", CONSOLE, format!("org.qemu.Display1.{interface}")).and_then(|p| body(&p, method))
+        block_on(Proxy::new(&connection, "org.qemu", CONSOLE, format!("org.qemu.Display1.{interface}"))).and_then(|p| body(&p, method))
     };
     let press = |down| if down { "Press" } else { "Release" };
-    let size = |w: u32, h: u32| call("Console", "SetUIInfo", &|p, m| p.call_noreply(m, &(0u16, 0u16, 0i32, 0i32, w, h)));
+    let size = |w: u32, h: u32| call("Console", "SetUIInfo", &|p, m| block_on(p.call_noreply(m, &(0u16, 0u16, 0i32, 0i32, w, h))));
     let (mut next, mut asked) = (None, None);
     while let Some(input) = next.take().or_else(|| queue.recv().ok()) {
         // A failure means that the VM has stopped, which `lost` tells.
         let _ = match input {
-            Input::Key(code, down) => call("Keyboard", press(down), &|p, m| p.call_noreply(m, &(code,))),
-            Input::Button(button, down) => call("Mouse", press(down), &|p, m| p.call_noreply(m, &(button,))),
+            Input::Key(code, down) => call("Keyboard", press(down), &|p, m| block_on(p.call_noreply(m, &(code,)))),
+            Input::Button(button, down) => call("Mouse", press(down), &|p, m| block_on(p.call_noreply(m, &(button,)))),
             Input::Move(mut x, mut y) => {
                 // Only the newest place matters.
                 next = queue.try_iter().find(|n| if let Input::Move(a, b) = n { (x, y) = (*a, *b); false } else { true });
-                call("Mouse", "SetAbsPosition", &|p, m| p.call_noreply(m, &(x, y)))
+                call("Mouse", "SetAbsPosition", &|p, m| block_on(p.call_noreply(m, &(x, y))))
             }
             Input::Size(w, h) => {
                 asked = Some((w, h));
@@ -477,7 +477,7 @@ impl Drop for Screen {
     fn drop(&mut self) {
         // The watching thread holds the connection too, so it is closed here.
         match &self.end {
-            End::Vm(listener) => drop(listener.clone().close()),
+            End::Vm(listener) => drop(block_on(listener.clone().close())),
             End::Remote(session) => session.iter().for_each(|s| s.close()),
         }
     }
@@ -497,24 +497,24 @@ impl Screen {
         ask(&mut control, json!({"execute": "get-win32-socket", "arguments": {"info": info, "fdname": "screen"}}))?;
         ask(&mut control, json!({"execute": "add_client", "arguments": {"protocol": "@dbus-display", "fdname": "screen"}}))?;
         // The socket is private to the two processes, so no further login.
-        let input = Builder::async_io_unix_stream(ours).p2p().auth_mechanism(zbus::AuthMechanism::Anonymous).build()?;
+        let input = block_on(Builder::unix_stream(ours).p2p().auth_mechanism(AuthMechanism::Anonymous).build())?;
 
         let sink = Sink { state: Arc::default(), notify: Arc::new(notify) };
         let (theirs, ours) = UnixStream::pair()?;
         let info = for_engine(&theirs, engine)?;
-        Proxy::new(&input, "org.qemu", CONSOLE, "org.qemu.Display1.Console")?.call::<_, _, ()>("RegisterListener", &(info,))?;
-        let listener = Builder::async_io_unix_stream(ours)
+        block_on(async { Proxy::new(&input, "org.qemu", CONSOLE, "org.qemu.Display1.Console").await?.call::<_, _, ()>("RegisterListener", &(info,)).await })?;
+        let listener = Builder::unix_stream(ours)
             .p2p()
-            .auth_mechanism(zbus::AuthMechanism::Anonymous)
-            .serve_at(LISTENER, Copied(sink.clone()))?
-            .serve_at(LISTENER, Mapped(sink.clone()))?
-            .serve_at(LISTENER, Textured(sink.clone()))?
-            .build()?;
+            .auth_mechanism(AuthMechanism::Anonymous)
+            .serve_at(LISTENER, Copied(sink.clone()))
+            .serve_at(LISTENER, Mapped(sink.clone()))
+            .serve_at(LISTENER, Textured(sink.clone()));
+        let listener = block_on(listener.build())?;
         let watched = listener.clone();
         let (state, notify) = (sink.state.clone(), sink.notify.clone());
         std::thread::spawn(move || {
             // Ends when the engine closes the connection.
-            zbus::blocking::MessageIterator::from(&watched).for_each(drop);
+            block_on(watched.closed());
             sink.change(|s| s.lost = true);
         });
         let (to_vm, queue) = channel();

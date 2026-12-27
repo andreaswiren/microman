@@ -1,6 +1,6 @@
 """Builds a release into dist/ (a trial into build/trial/).
 
-    python build.py [--engine FOLDER] [--sources ENGINE_SOURCES.zip] [--trial]
+    python build.py [--engine FOLDER] [--sources ENGINE_SOURCES.zip] [--to FOLDER] [--trial]
 
 Needs Rust and Windows, and the VM engine made as engine/README.md says (FOLDER
 has bin/; build/engine-src/stage if nothing is given). It writes
@@ -27,11 +27,12 @@ def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--engine", default=ROOT / "build/engine-src/stage", type=Path)
     a.add_argument("--sources", type=Path, help="what engine/sources.py made, to go with the release")
+    a.add_argument("--to", type=Path, help="another folder than dist/, when the program there is running")
     a.add_argument("--trial", action="store_true", help="goes on when ready-made files are not the stated ones. Not for release")
     a = a.parse_args()
     folder = Path(os.environ.get("MICROMAN_BRAND", ROOT / "app/brand"))
     id = json.loads((folder / "brand.json").read_text(encoding="utf-8"))["id"]
-    dist, about = ROOT / ("build/trial" if a.trial else "dist"), ROOT / "build/release-meta"
+    dist, about = a.to or ROOT / ("build/trial" if a.trial else "dist"), ROOT / "build/release-meta"
 
     print("== parts and known vulnerabilities")
     shutil.rmtree(about, ignore_errors=True)

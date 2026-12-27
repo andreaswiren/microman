@@ -34,14 +34,14 @@ pub fn mac(adapter: usize) -> String {
 /// How many times memory can be added to a running VM.
 pub const MODULES: usize = 32;
 
-/// One more hard drive, as the engine opens it, and the device the VM sees. In
-/// a slot of its own, it can come and go while the VM runs.
+/// One more hard drive, as the engine opens it, and the device the VM sees. It
+/// can come and go while the VM runs.
 pub fn drive(number: u32, mut image: Value) -> (Value, Value) {
     let id = crate::drives::id(number);
     image["node-name"] = id.as_str().into();
     image["discard"] = "unmap".into();
     image["detect-zeroes"] = "unmap".into();
-    let device = json!({ "driver": "virtio-blk-pci", "id": format!("hd{number}"), "bus": format!("slot{number}"), "drive": id, "serial": id, "iothread": "io0", "werror": "stop", "rerror": "report" });
+    let device = json!({ "driver": "scsi-hd", "id": format!("hd{number}"), "bus": "drives.0", "scsi-id": number, "lun": 0, "drive": id, "serial": id, "rotation_rate": 1, "werror": "stop", "rerror": "report" });
     (image, device)
 }
 
@@ -107,12 +107,11 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, driv
         add("-device", format!("virtio-blk-pci,drive=d0,iothread=io0,bootindex={},werror=stop,rerror=report", if iso { place(false) } else { 0 }));
     }
     if !plain && !saved.job {
-        // Slots at the end, so that nothing else in the VM moves. Its other
-        // devices keep the places, and names, they had without them.
-        for (n, number) in crate::drives::SLOTS.enumerate() {
-            let several = if n == 0 { ",multifunction=on" } else { "" };
-            add("-device", format!("pcie-root-port,id=slot{number},chassis={number},addr=1c.{n}{several}"));
-        }
+        // More drives come and go here. Not in PCIe slots: a device below a
+        // root port can be made to reset or remove itself in the middle of its
+        // work (CVE-2026-148665, not fixed in QEMU). At the end, so that the
+        // other devices keep the places, and names, they had without it.
+        add("-device", "virtio-scsi-pci,id=drives,iothread=io0,addr=1c".into());
     }
     for (n, (number, image)) in drives.into_iter().enumerate() {
         let (image, device) = self::drive(number, image);
@@ -337,4 +336,41 @@ pub fn door(path: &Path, peer: Arc<Peer>, serve: impl Fn(UnixStream) + Send + Sy
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// engine/vulnerabilities.json says of known holes in QEMU that a VM cannot
+    /// reach them, because it has no such hardware. That has to stay true.
+    #[test]
+    fn a_vm_has_only_hardware_that_was_examined() {
+        // Another one here: first look for its known holes, and read what
+        // engine/vulnerabilities.json takes for granted.
+        let known = [
+            "VGA", "e1000e", "hda-output", "ich9-intel-hda", "ide-cd", "ide-hd", "piix3-usb-uhci", "qemu-xhci", "rtl8139", "scsi-hd", "tpm-tis", "uefi-vars-x64", "usb-tablet", "virtio-blk-pci",
+            "virtio-gpu-pci", "virtio-keyboard-pci", "virtio-net-pci", "virtio-rng-pci", "virtio-scsi-pci", "virtio-serial-pci", "virtio-sound-pci", "virtio-tablet-pci", "virtio-vga", "virtio-vga-gl", "virtserialport",
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for n in 0..128 {
+            let on = |bit: u32| n >> bit & 1 == 1;
+            let mut saved = Saved { vulkan: on(0), job: on(6), ..Saved::default() };
+            saved.vm.system = if on(1) { crate::template::ISO.into() } else { "debian-13".into() };
+            (saved.vm.virtio, saved.vm.uefi, saved.vm.tpm) = (on(2), on(3), on(3));
+            saved.vm.os = if on(4) { "windows".into() } else { String::new() };
+            saved.vm.networks = vec!["limited".into()];
+            saved.share.on = true;
+            let args = arguments(&saved, Path::new("C:/vm"), Path::new("C:/run"), json!({}), vec![(2, json!({}))], on(5), on(0));
+            for pair in args.windows(2).filter(|p| p[0] == "-device") {
+                let device: Value = serde_json::from_str(&pair[1]).unwrap_or_default();
+                let name = device["driver"].as_str().unwrap_or(pair[1].split(',').next().unwrap()).to_owned();
+                assert!(known.contains(&name.as_str()), "{name} is new");
+                // On the root bus, where no port above it can reset or remove it.
+                assert!(!name.contains("root-port") && !name.contains("bridge") && !pair[1].contains("bus=slot"), "{}", pair[1]);
+                seen.insert(name);
+            }
+        }
+        assert_eq!(seen.len(), known.len(), "no longer used: {:?}", known.iter().filter(|k| !seen.contains(**k)).collect::<Vec<_>>());
+    }
 }

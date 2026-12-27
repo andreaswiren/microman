@@ -31,4 +31,4 @@ try:
     w.click("Go to Overview", wait=800), w.click("Go to Development", wait=800), picture("vm")
     w.click("Go to Activity", wait=2500), picture("activity")
 finally:
-    w.close(), clear(w.data)
+    w.end(), clear(w.data)

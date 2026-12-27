@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 0.1.1 (2026-12-27)
 
 - Debian with **KDE Plasma** as a second ready-made desktop. Choose it under **System** in New VM.
 - New apps: NetBird, Gitea CLI (`gt`) and GitHub Copilot CLI, for Linux and Windows VMs.
@@ -39,10 +39,18 @@
   offered too old an OpenGL. They now have OpenGL ES 3.0. The window also takes the VM's picture
   straight from the graphics card.
 - ReactOS had no mouse and no network.
+- The button that removes a ready-made system had no icon.
 - Shut down did nothing in the Linux VM for terminals.
 - The buttons at the top left did nothing when clicked.
 - "Access denied" when the Linux for terminals was installed while Debian was being made.
 - Changes to our own programs in a VM could be too large to send, so nothing was set up in it.
+
+### Security
+
+- zbus 6.9.0, which the window uses to talk to a VM's screen, has the fix for RUSTSEC-2026-0724.
+- More hard drives sit on a SCSI controller and not in PCIe slots, because QEMU has no fix yet for
+  CVE-2026-148665, which needs such a slot. A test makes sure that a VM only gets hardware whose
+  known holes were examined.
 
 ## 0.1.0 (2026-12-27)
 
