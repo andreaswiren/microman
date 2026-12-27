@@ -133,7 +133,7 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu:
     if gpu {
         // With Vulkan (venus) the VM reaches the PC's Vulkan driver, so only
         // when it was asked for.
-        add("-device", if saved.vulkan && !saved.plain_graphics { "virtio-vga-gl,blob=on,hostmem=4G,venus=on" } else { "virtio-vga-gl,blob=on" }.into());
+        add("-device", if saved.has_3d() { "virtio-vga-gl,blob=on,hostmem=4G,venus=on" } else { "virtio-vga-gl,blob=on" }.into());
     } else if plain {
         add("-device", "VGA,vgamem_mb=64".into());
     } else if iso {

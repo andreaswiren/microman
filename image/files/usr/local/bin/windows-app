@@ -3,6 +3,7 @@
 #
 # With Proton, if the VM has it, otherwise with Wine from Debian.
 #   windows-app --wine FILE   with Wine, also if Proton is there
+#   windows-app --remove      Windows' own list of programs, to remove one
 #   windows-app --setup       fetches Proton, or a newer one once a month
 tools="$HOME/.local/share/Steam/compatibilitytools.d"
 newest() { ls -d "$tools"/GE-Proton*/ 2>/dev/null | sort -V | tail -1; }
@@ -27,15 +28,21 @@ if [ "$1" = --setup ]; then
   for dir in "$tools"/GE-Proton*/; do
     [ "$dir" = "$new" ] || rm -rf "$dir"
   done
+  # Programs from an earlier time are still on its C: drive.
+  setsid -f windows-programs --menu >/dev/null 2>&1 </dev/null
   exit 0
 fi
 
 with=
 [ "$1" = --wine ] && { with=wine; shift; }
-[ $# -gt 0 ] || { echo "windows-app [--wine] FILE.exe | FILE.msi | FILE.bat | FILE.lnk"; exit 1; }
-file=$(realpath -- "$1") || exit 1
+[ $# -gt 0 ] || { echo "windows-app [--wine] FILE.exe | FILE.msi | FILE.bat | FILE.lnk | --remove"; exit 1; }
+if [ "$1" = --remove ]; then
+  file=--remove
+else
+  file=$(realpath -- "$1") || exit 1
+  cd "$(dirname -- "$file")" || exit 1
+fi
 shift
-cd "$(dirname -- "$file")" || exit 1
 if [ -z "$with" ] && command -v umu-run >/dev/null; then
   PROTONPATH=$(newest)
   if [ -z "$PROTONPATH" ]; then
@@ -44,7 +51,15 @@ if [ -z "$with" ] && command -v umu-run >/dev/null; then
     PROTONPATH=$(newest)
   fi
   export PROTONPATH="${PROTONPATH%/}" UMU_RUNTIME_UPDATE=0
+  # What gets installed goes in the menu.
+  setsid -f windows-programs --menu >/dev/null 2>&1 </dev/null
+  seen="${XDG_RUNTIME_DIR:-/tmp}/windows-app-slow"
+  if [ -z "$(3d | grep 'graphics card$')" ] && [ ! -e "$seen" ]; then
+    touch "$seen"
+    notify-send -a "Windows apps" -i application-x-ms-dos-executable "Windows apps" "Games and 3D are slow in this VM. Turn on 3D on its page in Microman, under Apps, and start the VM again." 2>/dev/null
+  fi
   case $(printf %s "$file" | tr A-Z a-z) in
+    --remove) proton uninstaller ;;
     *.exe) proton "$file" "$@" ;;
     *) proton start /unix "$file" "$@" ;;
   esac
@@ -56,4 +71,5 @@ if [ ! -d "${WINEPREFIX:-$HOME/.wine}" ]; then
   # Without the questions about Mono and Gecko, which come from outside Debian.
   WINEDLLOVERRIDES="mscoree,mshtml=" 3d wine wineboot --init
 fi
+[ "$file" = --remove ] && exec 3d wine uninstaller
 exec 3d wine start /unix "$file" "$@"

@@ -18,7 +18,8 @@ The first release.
 - Commands and app installs in Windows VMs through the QEMU guest agent, with winget. Not
   tried in a real Windows VM yet.
 - New apps: Blender, Sculta, Bambu Studio, Godot, Unity Hub, and Windows apps, which opens Windows programs
-  with a double-click, with Proton or with Wine.
+  with a double-click, with Proton or with Wine. What you install gets its place in the menu.
+- A switch for 3D right where you choose an app that needs it.
 - Android apps in a window, with Waydroid, and macOS command-line programs, with Darling.
 - Choosing apps for a VM works with hundreds of them: search, categories, what is chosen, what
   changes, and details beside the list. Windows VMs have the same list.

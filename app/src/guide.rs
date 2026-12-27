@@ -157,7 +157,7 @@ impl Microman {
             crate::chooser::tick(&mut this.windows_apps, id);
             cx.notify();
         });
-        let list = self.app_list("windows-apps", Some(crate::chooser::Pick { chosen: &self.windows_apps, had: &[], toggle, windows: true }), &[], 480., cx);
+        let list = self.app_list("windows-apps", Some(crate::chooser::Pick { chosen: &self.windows_apps, had: &[], toggle, windows: true, three_d: None }), &[], 480., cx);
         let wanted: Vec<String> = self.windows_apps.iter().filter_map(|id| winget_id(id)).collect();
         let ids: Vec<&str> = wanted.iter().map(String::as_str).collect();
         let command = winget(&ids);

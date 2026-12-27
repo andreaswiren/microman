@@ -10,7 +10,7 @@ Tick apps when you make a VM, or later on the VM's page under **Apps**.
 
 ## 3D programs
 
-Blender, Bambu Studio and SolidCraft draw in 3D. Turn on **3D for programs such as Blender** on the VM's page under **Copying and sharing**, then start the VM again. They then use your PC's graphics card. Without it the processor draws, which is much slower.
+Blender, Bambu Studio and SolidCraft draw in 3D. When you choose one, a switch for 3D shows below the list of apps. It is also on the VM's page under **Copying and sharing**. Turn it on, then start the VM again. They then use your PC's graphics card. Without it the processor draws, which is much slower.
 
 For other programs, write `3d` in front: `3d freecad`. `3d` alone says what it would use now.
 
@@ -18,12 +18,14 @@ The VM then reaches much more of the graphics driver, so a hole in the driver co
 
 ## Windows programs
 
-Add one of these to a Debian VM. Then double-click an .exe, .msi, .bat or .lnk file in the VM, or run `windows-app setup.exe`.
+Add one of these to a Debian VM. Then open **Windows programs** in the VM's menu, under **System Tools**, and click **Open a file**. You can also double-click an .exe, .msi, .bat or .lnk file.
 
-- **Windows apps and games (Proton)** runs the most. It is Wine with faster and more complete Direct3D, made for games. It fetches about 850 MB. Turn on 3D for the VM, or Direct3D is slow.
+Programs you install get their own place in the menu. **Remove programs** takes them away again.
+
+- **Windows apps and games (Proton)** runs the most. It is Wine with faster and more complete Direct3D, made for games. It fetches about 850 MB. Turn on 3D with the switch below the list of apps, or games are slow.
 - **Windows apps (Wine)** is smaller and comes from Debian.
 
-With both, Proton is used. `windows-app --wine setup.exe` uses Wine instead. Each has its own C: drive.
+With both, Proton is used. `windows-app --wine setup.exe` uses Wine instead, from a terminal. Each has its own C: drive.
 
 Drivers, games with anti-cheat and many programs that check their licence do not work. For those, make a real Windows VM from an ISO file.
 

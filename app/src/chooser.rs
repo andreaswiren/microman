@@ -7,12 +7,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::apps::{Form, OTHER};
 use crate::template::App as Known;
+use crate::look::row;
 use crate::{Microman, Page, icon, icons, note, option, seen, store};
 
 const ROW: f32 = 52.;
@@ -44,6 +46,7 @@ pub struct Apps {
 }
 
 pub type Toggle = Rc<dyn Fn(&mut Microman, &str, &mut Context<Microman>)>;
+type Turn = Rc<dyn Fn(&mut Microman, bool, &mut Context<Microman>)>;
 
 /// Apps to tick.
 pub struct Pick<'a> {
@@ -53,6 +56,8 @@ pub struct Pick<'a> {
     pub toggle: Toggle,
     /// Only what Windows can have.
     pub windows: bool,
+    /// Whether the VM has 3D, and how to change that.
+    pub three_d: Option<(bool, Turn)>,
 }
 
 /// How an app of a VM stands.
@@ -241,7 +246,8 @@ impl Microman {
         let all = self.library.apps.iter().filter(|a| self.listed(a, pick.as_ref(), skip)).count();
         let rows: Rc<Vec<(String, Option<State>)>> = Rc::new(shown.iter().map(|(_, a)| (a.id.clone(), pick.as_ref().map(|p| p.state(&a.id)))).collect());
         let count = rows.len();
-        let height = (self.high - less).clamp(240., 1400.);
+        let three_d = pick.as_ref().and_then(|p| self.app_3d(p, cx));
+        let height = (self.high - less - if three_d.is_some() { 80. } else { 0. }).clamp(240., 1400.);
 
         let changes = pick.as_ref().map_or(0, |p| self.library.apps.iter().filter(|a| matches!(p.state(&a.id), State::Coming | State::Going)).count());
         let shows = pick.as_ref().map(|p| {
@@ -319,6 +325,25 @@ impl Microman {
             )
             .child(h_flex().items_start().gap_4().children(beside).child(list).children(about))
             .children(tray)
+            .children(three_d)
+    }
+
+    /// Some apps are of little use without 3D, so its switch is here too.
+    fn app_3d(&self, pick: &Pick, cx: &mut Context<Self>) -> Option<Div> {
+        let (on, turn) = pick.three_d.clone()?;
+        let mut names: Vec<_> = pick.chosen.iter().filter(|id| store::known(id).is_some_and(|e| e["3d"] == true)).filter_map(|id| Some(self.library.app(id)?.name.clone())).collect();
+        names.sort();
+        let who = match &names[..] {
+            [] => return None,
+            [one] => one.clone(),
+            [one, two] => format!("{one} and {two}"),
+            [one, more @ ..] => format!("{one} and {} more", more.len()),
+        };
+        let t = cx.theme().clone();
+        let about = format!("{} || They then draw on your PC's graphics card. The VM reaches much more of its driver, so leave this off in VMs that must be safe. It counts from the VM's next start.", if on { format!("For {who}") } else { format!("{who} will be slow without it") });
+        Some(row("box", "3D on your PC's graphics card", about, &t).rounded(t.radius_lg).border_1().border_color(if on { t.border } else { t.warning }).child(
+            Switch::new("apps-3d").accessibility_label("3D for the chosen apps").checked(on).on_click(cx.listener(move |this, on: &bool, _, cx| turn(this, *on, cx))),
+        ))
     }
 
     fn app_clicked(&mut self, id: &str, toggle: Option<&Toggle>, cx: &mut Context<Self>) {
@@ -410,7 +435,7 @@ impl Microman {
             facts.push(fact("Updates", if app.packages.is_empty() && !entry["release"].is_object() { "By itself" } else { "Together with the system" }.into()));
         }
         if entry["3d"] == true && !pick.windows {
-            facts.push(fact("3D", "Turn on 3D for the VM under Copying and sharing".into()));
+            facts.push(fact("3D", "Draws on your PC's graphics card when the VM has 3D. The switch is below the list".into()));
         }
         let against: Vec<_> = entry["conflicts"].as_array().into_iter().flatten().filter_map(|c| self.library.app(c.as_str()?)).map(|a| a.name.clone()).collect();
         if !against.is_empty() {

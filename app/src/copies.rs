@@ -40,6 +40,7 @@ impl Microman {
     pub fn start_new(&mut self, draft: Vm, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = draft;
         self.new_step = 0;
+        self.draft_3d = None;
         self.new_login.of(None);
         self.name.update(cx, |field, cx| field.set_value(name, window, cx));
         self.go(Page::New, cx);
@@ -133,6 +134,9 @@ impl Microman {
             vm.options.entry(app.id.clone()).or_insert(values);
         }
         let iso = vm.is_iso();
+        if let Some(on) = self.draft_3d.take() {
+            self.make_3d.insert(name.clone(), on);
+        }
         self.make(vm, cx);
         let made = self.machines.iter().position(|m| m.vm.name == name);
         self.vm_tab = if iso { 6 } else { 0 };

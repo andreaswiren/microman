@@ -173,7 +173,10 @@ impl Microman {
             this.chosen_apps = Some((vm.clone(), now));
             cx.notify();
         });
-        let list = self.app_list("vm-apps", Some(Pick { chosen, had: &m.vm.apps, toggle, windows: false }), &[], 400., cx);
+        let vm = name.clone();
+        let turn = std::rc::Rc::new(move |this: &mut Self, on: bool, cx: &mut Context<Self>| this.adjust(&vm, cx, |s| s.set_3d(on)));
+        let three_d = Some((m.saved.has_3d(), turn as _));
+        let list = self.app_list("vm-apps", Some(Pick { chosen, had: &m.vm.apps, toggle, windows: false, three_d }), &[], 400., cx);
         let waiting = m.saved.synced.is_none() || !m.saved.first.is_empty();
         v_flex()
             .gap_4()
@@ -242,10 +245,7 @@ impl Microman {
                 switch("mic", "The VM may use the microphone", "Sound from the VM is always played", s.microphone, |s, on| s.microphone = on),
                 row("keyboard", "First keyboard layout", "Alt+Shift switches || Both are there. Alt+Shift switches between them", &t).children(keys),
                 switch("monitor", "Draw without the graphics card", "Slower. Try it if the picture is wrong", s.plain_graphics, |s, on| s.plain_graphics = on),
-                switch("box", "3D for programs such as Blender", "On your PC's graphics card. The VM is less separate || Programs that draw in 3D use your PC's graphics card. The VM then reaches much more of its driver, so leave this off in VMs that must be safe.", s.vulkan && !s.plain_graphics, |s, on| {
-                    s.vulkan = on;
-                    s.plain_graphics &= !on;
-                }),
+                switch("box", "3D for programs such as Blender", "On your PC's graphics card. The VM is less separate || Programs that draw in 3D use your PC's graphics card. The VM then reaches much more of its driver, so leave this off in VMs that must be safe.", s.has_3d(), Saved::set_3d),
             ]))
             .when(m.running, |d| d.child(note("Some changes count from the next start || The shared folder, microphone and graphics change the next time the VM is started. The rest changes at once.".into(), &t)))
     }

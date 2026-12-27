@@ -1,0 +1,299 @@
+#!/usr/bin/python3
+"""The Windows programs of this VM.
+
+    windows-programs         a window: start one, open a file, or remove one
+    windows-programs --menu  puts what was installed in the desktop's menu, and
+                             follows it for as long as Windows programs run
+
+Proton leaves out what Wine itself does for the menu, so this reads the
+shortcuts that installers make in Windows' Start menu."""
+import fcntl
+import hashlib
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+DATA = os.environ.get("XDG_DATA_HOME") or HOME + "/.local/share"
+MENU, ICONS = DATA + "/applications", DATA + "/icons/windows-programs"
+PROTON, WINE = DATA + "/windows-apps/pfx", os.environ.get("WINEPREFIX") or HOME + "/.wine"
+PLACES = ["ProgramData/Microsoft/Windows/Start Menu", "users/*/AppData/Roaming/Microsoft/Windows/Start Menu", "users/*/Desktop"]
+# Beside a program, but not one.
+OTHER = re.compile(r"uninst|remove |read ?me|licen[cs]e|manual|website|release notes|avinstall", re.I)
+
+
+def inside(prefix, path):
+    """The file here that a Windows path means. Windows ignores upper and lower case."""
+    path = path.replace("/", "\\")
+    known = {"programfiles": "C:\\Program Files", "programfiles(x86)": "C:\\Program Files (x86)", "systemroot": "C:\\windows", "windir": "C:\\windows", "programdata": "C:\\ProgramData"}
+    path = re.sub(r"%([^%]+)%", lambda m: known.get(m[1].lower(), m[0]), path)
+    if not re.match(r"[A-Za-z]:\\", path):
+        return None
+    at = os.path.join(prefix, "drive_c") if path[0] in "cC" else "/" if path[0] in "zZ" else os.path.join(prefix, "dosdevices", path[:2].lower())
+    for part in filter(None, path[3:].split("\\")):
+        full = os.path.join(at, part)
+        if not os.path.exists(full):
+            try:
+                full = next(os.path.join(at, n) for n in os.listdir(at) if n.lower() == part.lower())
+            except (OSError, StopIteration):
+                return None
+        at = full
+    return at
+
+
+def shortcut(file):
+    """Of a .lnk: the program it starts, and the file and number of its icon."""
+    with open(file, "rb") as f:
+        b = f.read(1 << 20)
+    if b[:4] != b"\x4c\0\0\0":
+        raise ValueError("not a shortcut")
+    flags, number, at, target = struct.unpack_from("<I", b, 20)[0], struct.unpack_from("<i", b, 56)[0], 76, ""
+    if flags & 1:
+        at += 2 + struct.unpack_from("<H", b, at)[0]
+    if flags & 2:
+        size, head, has, _, base = struct.unpack_from("<5I", b, at)
+        if has & 1:
+            if head >= 0x24:
+                start = at + struct.unpack_from("<I", b, at + 28)[0]
+                end = start
+                while b[end:end + 2] not in (b"\0\0", b""):
+                    end += 2
+                target = b[start:end].decode("utf-16-le", "replace")
+            else:
+                target = b[at + base:b.index(b"\0", at + base)].decode("cp1252", "replace")
+        at += size
+    texts = {}
+    for bit in (4, 8, 16, 32, 64):  # name, relative path, folder, arguments, icon
+        if flags & bit:
+            n = struct.unpack_from("<H", b, at)[0]
+            wide = flags & 128
+            texts[bit] = b[at + 2:at + 2 + n * (2 if wide else 1)].decode("utf-16-le" if wide else "cp1252", "replace")
+            at += 2 + n * (2 if wide else 1)
+    return target, texts.get(64, ""), number
+
+
+def icon_of(file, number):
+    """The icon in a program, as the contents of an .ico file."""
+    with open(file, "rb") as f:
+        b = f.read(400 << 20)
+    if b[:4] == b"\0\0\1\0":
+        return b
+    if b[:2] != b"MZ":
+        return None
+    pe = struct.unpack_from("<I", b, 60)[0]
+    count, opt = struct.unpack_from("<H", b, pe + 6)[0], struct.unpack_from("<H", b, pe + 20)[0]
+    dirs = pe + 24 + (112 if struct.unpack_from("<H", b, pe + 24)[0] == 0x20B else 96)
+    root = struct.unpack_from("<I", b, dirs + 16)[0]
+    parts = [struct.unpack_from("<4I", b, pe + 24 + opt + i * 40 + 8) for i in range(count)]
+    place = lambda rva: next(rva - v + raw for size, v, rawsize, raw in parts if v <= rva < v + max(size, rawsize))
+    if not root:
+        return None
+    base = place(root)
+
+    def entries(at):
+        names, ids = struct.unpack_from("<HH", b, at + 12)
+        return [struct.unpack_from("<II", b, at + 16 + 8 * i) for i in range(names + ids)]
+
+    def data(at):
+        while at & 0x80000000:  # Down to the first language.
+            at = entries(base + (at & 0x7FFFFFFF))[0][1]
+        rva, size = struct.unpack_from("<II", b, base + at)
+        return b[place(rva):place(rva) + size]
+
+    kinds = dict(entries(base))
+    if 14 not in kinds or 3 not in kinds:
+        return None
+    groups, images = entries(base + (kinds[14] & 0x7FFFFFFF)), dict(entries(base + (kinds[3] & 0x7FFFFFFF)))
+    # Below zero it is a name, otherwise a place in the list.
+    group = dict(groups).get(-number) if number < 0 else groups[number][1] if number < len(groups) else None
+    group = data(group or groups[0][1])
+    n = struct.unpack_from("<H", group, 4)[0]
+    head, body, at = struct.pack("<3H", 0, 1, n), b"", 6 + 16 * n
+    for i in range(n):
+        about, id = group[6 + 14 * i:18 + 14 * i], struct.unpack_from("<H", group, 18 + 14 * i)[0]
+        image = data(images[id])
+        head += about[:8] + struct.pack("<II", len(image), at + len(body))
+        body += image
+    return head + body
+
+
+def picture(prefix, link):
+    """The program's icon as a file for the menu."""
+    from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+    from PyQt6.QtGui import QImageReader
+
+    target, icon, number = shortcut(link)
+    for path, n in ((icon, number), (target, 0)):
+        file = path and inside(prefix, path)
+        try:
+            ico = file and os.path.isfile(file) and icon_of(file, n)
+        except (OSError, ValueError, IndexError, KeyError, StopIteration, struct.error):
+            ico = None
+        if not ico:
+            continue
+        data = QByteArray(ico)
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+        reader, best = QImageReader(buffer, b"ico"), None
+        for i in range(max(reader.imageCount(), 1)):
+            if i and not reader.jumpToImage(i):
+                break
+            image = reader.read()
+            if not image.isNull() and (best is None or (image.width(), image.depth()) >= (best.width(), best.depth())):
+                best = image
+        if best is not None:
+            os.makedirs(ICONS, exist_ok=True)
+            out = f"{ICONS}/{key(link)}.png"
+            if best.save(out, "PNG"):
+                return out
+    return "application-x-ms-dos-executable"
+
+
+def key(link):
+    return "microman-windows-" + hashlib.sha256(link.encode()).hexdigest()[:12]
+
+
+def programs(prefix):
+    """Name and shortcut of what is installed."""
+    import glob
+
+    found = {}
+    for place in PLACES:
+        for top in glob.glob(os.path.join(prefix, "drive_c", place)):
+            for folder, _, files in os.walk(top):
+                for file in sorted(files):
+                    name, end = os.path.splitext(file)
+                    if end.lower() != ".lnk" or OTHER.search(name) or "/StartUp" in folder:
+                        continue
+                    link = os.path.join(folder, file)
+                    try:
+                        target = shortcut(link)[0].lower()
+                    except (OSError, ValueError, struct.error):
+                        continue
+                    # Without a target it is one that Windows Installer resolves.
+                    if not target or target.endswith((".exe", ".bat", ".cmd", ".com")):
+                        found.setdefault(name, link)
+    return sorted(found.items(), key=lambda f: f[0].lower())
+
+
+def quoted(text):
+    """For Exec=, which has two layers of escapes."""
+    text = re.sub(r'(["`$\\])', r"\\\1", text).replace("\\", "\\\\").replace("%", "%%")
+    return f'"{text}"'
+
+
+def fill_menu():
+    now = {key(link) + ".desktop": (name, link) for name, link in programs(PROTON)}
+    os.makedirs(MENU, exist_ok=True)
+    old = {f for f in os.listdir(MENU) if re.fullmatch(r"microman-windows-[0-9a-f]{12}\.desktop", f)}
+    for file in old - now.keys():
+        os.remove(os.path.join(MENU, file))
+        try:
+            os.remove(f"{ICONS}/{file[:-8]}.png")
+        except OSError:
+            pass
+    for file in now.keys() - old:
+        name, link = now[file]
+        try:
+            image = picture(PROTON, link)
+        except (OSError, ValueError, struct.error):
+            image = "application-x-ms-dos-executable"
+        name = re.sub(r"[\x00-\x1f\\]", " ", name)
+        text = f"[Desktop Entry]\nType=Application\nName={name}\nComment=Windows program\nExec=windows-app {quoted(link)}\nIcon={image}\nCategories=X-Windows;\n"
+        with open(os.path.join(MENU, file + ".new"), "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(os.path.join(MENU, file + ".new"), os.path.join(MENU, file))
+    return len(now.keys() - old)
+
+
+def follow():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    lock = open((os.environ.get("XDG_RUNTIME_DIR") or "/tmp") + f"/windows-programs-{os.getuid()}", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+    late = 0
+    while late < 3:
+        time.sleep(4)
+        runs = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "wineserver"], capture_output=True).returncode == 0
+        late = 0 if runs else late + 1
+        if os.path.isdir(PROTON):
+            fill_menu()
+
+
+def window():
+    from PyQt6.QtCore import QProcess, QSize, Qt, QTimer
+    from PyQt6.QtGui import QIcon
+    from PyQt6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("windows-programs")
+    app.setDesktopFileName("windows-programs")
+    with_proton = shutil.which("umu-run") is not None
+    front = [] if with_proton else ["--wine"]
+    prefix = PROTON if with_proton else WINE
+    w = QWidget()
+    w.setWindowTitle("Windows programs")
+    w.setWindowIcon(QIcon.fromTheme("application-x-ms-dos-executable"))
+    w.resize(520, 420)
+    list_, empty = QListWidget(), QLabel("Nothing is installed yet. Open the installer or program that you downloaded.")
+    list_.setIconSize(QSize(32, 32))
+    empty.setWordWrap(True)
+    empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def run(*args):
+        QProcess.startDetached("windows-app", [*front, *args])
+
+    shown = [None]
+
+    def fill():
+        now = programs(prefix)
+        if now == shown[0]:
+            return
+        shown[0] = now
+        list_.clear()
+        for name, link in now:
+            try:
+                image = picture(prefix, link)
+            except (OSError, ValueError, struct.error):
+                image = "application-x-ms-dos-executable"
+            item = QListWidgetItem(QIcon(image) if image.startswith("/") else QIcon.fromTheme(image), name)
+            item.setData(Qt.ItemDataRole.UserRole, link)
+            list_.addItem(item)
+        list_.setVisible(list_.count() > 0)
+        empty.setVisible(list_.count() == 0)
+
+    def choose():
+        start = HOME + "/Downloads" if os.path.isdir(HOME + "/Downloads") else HOME
+        file, _ = QFileDialog.getOpenFileName(w, "Open a Windows program", start, "Windows programs (*.exe *.msi *.bat *.lnk *.EXE *.MSI *.BAT *.LNK);;All files (*)")
+        if file:
+            run(file)
+
+    buttons = QHBoxLayout()
+    for text, what in (("Open a file…", choose), ("Remove programs…", lambda: run("--remove"))):
+        button = QPushButton(text)
+        button.clicked.connect(lambda _, what=what: what())
+        buttons.addWidget(button)
+    list_.itemActivated.connect(lambda item: run(item.data(Qt.ItemDataRole.UserRole)))
+    layout = QVBoxLayout(w)
+    layout.addWidget(list_)
+    layout.addWidget(empty)
+    layout.addLayout(buttons)
+    fill()
+    timer = QTimer(w)
+    timer.timeout.connect(fill)
+    timer.start(3000)
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--menu"]:
+        follow()
+    else:
+        window()

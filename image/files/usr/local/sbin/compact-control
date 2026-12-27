@@ -446,7 +446,7 @@ class Request:
                         remove_archive(d)
                     remove_menu(d)
                     for path in [f for p in d.get("leaves", []) for f in glob.glob(p.replace("~", desktop().pw_dir, 1))]:
-                        if os.path.islink(path):
+                        if os.path.islink(path) or os.path.isfile(path):
                             os.remove(path)
                         else:
                             shutil.rmtree(path, ignore_errors=True)

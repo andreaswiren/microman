@@ -136,6 +136,15 @@ impl Default for Saved {
 }
 
 impl Saved {
+    pub fn has_3d(&self) -> bool {
+        self.vulkan && !self.plain_graphics
+    }
+
+    pub fn set_3d(&mut self, on: bool) {
+        self.vulkan = on;
+        self.plain_graphics &= !on;
+    }
+
     pub fn load(folder: &Path) -> Result<Self> {
         let file = folder.join("vm.json");
         let text = fs::read_to_string(&file).with_context(|| format!("{} cannot be read", file.display()))?;

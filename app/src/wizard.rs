@@ -250,6 +250,11 @@ impl Microman {
             .children(drivers)
     }
 
+    /// A clone starts with what its source has.
+    pub fn new_3d(&self) -> bool {
+        self.draft_3d.unwrap_or_else(|| self.machine(&self.draft.clone_of).is_some_and(|m| m.saved.has_3d()))
+    }
+
     fn new_apps(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let source = self.machine(&self.draft.clone_of).map(|m| &m.vm);
@@ -258,7 +263,12 @@ impl Microman {
             crate::chooser::tick(&mut this.draft.apps, id);
             cx.notify();
         });
-        let list = self.app_list("new-apps", Some(crate::chooser::Pick { chosen: &self.draft.apps, had: &[], toggle, windows: false }), &has, 400., cx);
+        let turn = std::rc::Rc::new(|this: &mut Self, on: bool, cx: &mut Context<Self>| {
+            this.draft_3d = Some(on);
+            cx.notify();
+        });
+        let three_d = Some((self.new_3d(), turn as _));
+        let list = self.app_list("new-apps", Some(crate::chooser::Pick { chosen: &self.draft.apps, had: &[], toggle, windows: false, three_d }), &has, 400., cx);
         let names: Vec<_> = has.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
         section("Apps", &t).when(!names.is_empty(), |d| d.child(note(format!("Already has {}.", names.join(", ")), &t))).child(list)
     }

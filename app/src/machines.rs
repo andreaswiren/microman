@@ -826,6 +826,9 @@ impl Microman {
         if let Some(secret) = self.new_secret.take() {
             saved.secret = secret;
         }
+        if let Some(on) = self.make_3d.remove(&vm.name) {
+            saved.set_3d(on);
+        }
         saved.vm = vm.clone();
         fs::create_dir_all(&place)?;
         self.protect_copy(&vm.clone_of, &vm.name, place.clone())?;

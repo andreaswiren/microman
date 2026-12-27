@@ -173,6 +173,10 @@ struct Microman {
     vm_login: login::Form,
     /// The new VM's password, protected, on its way to vm.json.
     new_secret: Option<String>,
+    /// 3D for the VM that is being set up, if that was chosen.
+    draft_3d: Option<bool>,
+    /// The same for those that wait to be made.
+    make_3d: std::collections::HashMap<String, bool>,
     setup_step: usize,
     /// Summary, performance or hardware.
     vm_tab: usize,
@@ -311,6 +315,8 @@ impl Microman {
             new_login,
             vm_login,
             new_secret: None,
+            draft_3d: None,
+            make_3d: Default::default(),
             page: Page::Overview,
             slim: false,
             high: 800.,
