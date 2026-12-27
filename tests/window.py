@@ -26,6 +26,13 @@ class Window(App):
         settings = {"image_folder": os.path.abspath(test_system()), "main_folder": data, "vm_folder": data + "/VMs", "backup_folder": data + "/Backups", "template_folder": data + "/Templates", "no_terminal_offer": True, **(settings or {})}
         super().__init__(APP, [], f"{SHOTS}/{shots}", data=data, settings=settings, **more)
 
+    def labels(self):
+        """All that shows, as one text. A label is otherwise only found whole."""
+        self.p.stdin.write('click label:"no such label"\n'), self.p.stdin.flush()
+        while not (line := self.p.stdout.readline()).startswith("{"):
+            assert line, "Microman stopped"
+        return json.loads(line).get("error", "")
+
     def has(self, text):
         self.p.stdin.write(f'find label:"{text}"\n'), self.p.stdin.flush()
         while not (line := self.p.stdout.readline()).startswith("{"):
@@ -803,6 +810,112 @@ def plasma():
         w.end(), time.sleep(1), os.rmdir(images + "/engine-test"), clear(data)
 
 
+def cachyos():
+    """Makes CachyOS with KDE Plasma from nothing and uses it. KEEP_IMAGE keeps what was made, and uses it the next time."""
+    ready_made("cachyos", ["CachyOS"], os.environ.get("KEEP_IMAGE", ""))
+
+
+def cachyos_cosmic():
+    ready_made("cachyos-cosmic", ["CachyOS", "COSMIC"], os.environ.get("KEEP_IMAGE", ""))
+
+
+def windows_choice():
+    """Choosing a Windows Server that installs itself, without its ISO file."""
+    w = Window(shots="winserver")
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600"), w.click("System", "Windows Server 2025"), w.shot("system")
+        check("it says what it needs", w.has("Download Windows Server 2025 evaluation") and w.has("Read the terms of Windows Server 2025 evaluation") and w.has("Download Drivers for Windows (virtio-win)"))
+        w.click("Login and address"), w.shot("login")
+        check("it asks for the administrator's password", w.has("Password in the VM") and not w.has("Ask for the password") and not w.has("User name in the VM"))
+        w.do('click label:"Password in the VM"', 'type "short"', "wait 300"), w.shot("short")
+        w.click("System", "Debian 13"), w.shot("debian")
+        check("Linux can be chosen again", w.has("KDE Plasma") and not w.has("Read the terms of Windows Server 2025 evaluation"))
+    finally:
+        w.end(), clear(w.data)
+
+
+def ubuntu():
+    ready_made("ubuntu-26-04", ["Ubuntu"], os.environ.get("KEEP_IMAGE", ""))
+
+
+def omarchy():
+    ready_made("omarchy", ["Omarchy"], os.environ.get("KEEP_IMAGE", ""))
+
+
+def debian_cosmic():
+    ready_made("debian-13-cosmic", ["COSMIC"], os.environ.get("KEEP_IMAGE", ""))
+
+
+# What runs, the size of its screen, its keyboards, and two programs to look at.
+DESKTOPS = {
+    "plasma": ("pgrep -x plasmashell && pgrep -x kwin_wayland", "kscreen-doctor --json | jq -c '.outputs[0]|(.currentModeId as $c|.modes[]|select(.id==$c)|.size)'", "cat ~/.config/kxkbrc", ["konsole", "dolphin"]),
+    "gnome": ("pgrep -x gnome-shell", "xrandr | grep '[*]'", "gsettings get org.gnome.desktop.input-sources sources", ["nautilus", "ptyxis"]),
+    "hyprland": ("pgrep -x Hyprland && pgrep -f quickshell", "HYPRLAND_INSTANCE_SIGNATURE=$(ls /run/user/1000/hypr | head -1) hyprctl monitors -j | jq -c '.[0]|[.width,.height]'", "HYPRLAND_INSTANCE_SIGNATURE=$(ls /run/user/1000/hypr | head -1) hyprctl devices -j | jq -c '[.keyboards[].layout]'", ["foot", "google-chrome-stable"]),
+    "cosmic": ("pgrep -x cosmic-panel && pgrep -x cosmic-comp", "cosmic-randr list --kdl | grep current=", "cat ~/.config/cosmic/com.system76.CosmicComp/v1/xkb_config", ["cosmic-term", "cosmic-files"]),
+}
+
+
+def smaller(new, old):
+    new, old = ([int(n) for n in re.findall(r"\d+", s)[:2]] for s in (new, old))
+    return len(new) == len(old) == 2 and all(n < o for n, o in zip(new, old))
+
+
+def ready_made(system, choose, ready):
+    data = tempfile.mkdtemp(prefix="mm-")
+    images, name = data + "/Systems", "Box"
+    os.makedirs(images)
+    subprocess.run(["cmd", "/c", "mklink", "/J", os.path.normpath(images + "/engine-test"), os.path.normpath(runner.ENGINE)], check=True, stdout=subprocess.DEVNULL)
+    json.dump({"engine": "test"}, open(images + "/system.json", "w"))
+    if os.path.exists(ready):
+        os.link(ready, images + "/ready.qcow2")
+        json.dump({system: {"file": "ready.qcow2", "made": "2026-01-01", "from": ""}}, open(images + "/images.json", "w"))
+    w = Window(data=data, shots=system, settings={"image_folder": os.path.normpath(images), "iso_folder": os.path.normpath(data + "/ISO files")})
+    has = lambda: os.path.exists(images + "/images.json") and system in open(images + "/images.json").read()
+    failed = lambda: glob.glob(images + "/*failed.log")
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600", 'click label:"Name of the new VM"', 'type "Box"', "wait 300"), w.click("System", *choose), w.shot("choose"), w.click("Create VM", wait=1500)
+        until(lambda: has() or failed(), 1700), w.shot("made")
+        check(f"{system} is made", has(), failed())
+        if not has():
+            print(open(failed()[0], encoding="utf8", errors="replace").read()[-5000:] if failed() else "")
+            return
+        if not os.path.exists(ready):
+            print(open(images + "/making-times.json").read().replace("\n", " "), sum(map(os.path.getsize, glob.glob(images + "/*.qcow2"))) >> 20, "MB")
+            if ready:
+                os.link(glob.glob(images + f"/{system}-*.qcow2")[0], ready)
+        until(lambda: os.path.exists(w.folder(name) + "/vm.json"), 30), w.do("wait 1500"), w.click(f"Go to {name}", "Start", "Go to Workspace", wait=600)
+        vm = w.inside(name).until("running", 600 if system.startswith("ubuntu") else 150)  # it fetches its browsers as snaps
+        desktop, screen, keyboards, programs = DESKTOPS[w.saved(name)["vm"]["desktop"]]
+        check("the desktop runs", until(lambda: vm.run(desktop), 90), vm.run("tail -30 ~/.session.log; systemctl --failed --no-legend"))
+        check("the network works", until(lambda: vm.run("curl -s -o /dev/null -m 10 -w '%{http_code}' -4 https://archlinux.org/") == "200" and vm.run("curl -s -o /dev/null -m 10 -w '%{http_code}' -6 https://archlinux.org/") == "200", 40), vm.run("ip -br a; cat /etc/resolv.conf"))
+        if os.environ.get("INSIDE"):
+            print(vm.run(os.environ["INSIDE"], timeout=200)[-6000:])
+        until(lambda: not vm.status.get("task") and w.saved(name)["first"] == [], 600)
+        check("its apps are there", w.saved(name)["synced"] is not None and vm.run("(command -v chromium || command -v google-chrome-stable) && command -v claude && command -v gh"), (w.saved(name)["synced"], vm.run("tail -5 /var/log/pacman.log")))
+        w.do("wait 6000"), w.shot("desktop")
+        size = lambda: vm.run(screen)
+        before = size()
+        w.do("resize 1200 800", "wait 5000"), w.shot("smaller")
+        check("the desktop follows the window", until(lambda: smaller(size(), before), 10), (before, size()))
+        if os.environ.get("AFTER"):
+            print(vm.run(os.environ["AFTER"], timeout=200)[-6000:])
+        check("the keyboard is Swedish first", any(k in vm.run(keyboards) for k in ("se,us", "('xkb', 'se'), ('xkb', 'us')")), vm.run(keyboards))
+        if system.startswith("ubuntu"):
+            # GNOME gives its clipboard only to X11 programs in the background, as our agent is one.
+            qt = "from PyQt6.QtGui import QGuiApplication as A; from PyQt6.QtCore import QTimer as T; import sys; a=A([]); c=a.clipboard(); "
+            vm.run(f"QT_QPA_PLATFORM=xcb timeout 6 python3 -c '{qt}c.setText(sys.argv[1]); a.exec()' fromvm >/dev/null 2>&1 & sleep 2")
+            read = vm.run(f"QT_QPA_PLATFORM=xcb timeout 5 python3 -c '{qt}T.singleShot(1000, lambda: (print(c.text()), a.quit())); a.exec()' 2>&1")
+            check("the clipboard can be read", read.endswith("fromvm"), read)
+        else:
+            check("the clipboard can be read", vm.run("echo -n fromvm | wl-copy >/dev/null 2>&1; sleep 0.5; wl-paste -n") == "fromvm", vm.run("wl-paste --list-types 2>&1"))
+        vm.run(" ".join(f"setsid {p} >/dev/null 2>&1 &" for p in programs) + " sleep 7"), w.do("wait 1500"), w.shot("programs")
+        print(vm.run("free -m | head -2; uname -r; df -h / | tail -1; systemctl --failed --no-legend; pgrep -af compact-agent; glxinfo -B | grep -i 'renderer string'; journalctl -b -p err --no-pager | tail -25"))
+        check("nothing failed to start", vm.run("systemctl --failed --no-legend") == "")
+        vm.ask("shutdown"), check("it shuts down", until(lambda: not glob.glob(data + "/run/*/vm.sock"), 40))
+    finally:
+        w.end(), time.sleep(1), os.rmdir(images + "/engine-test"), clear(data)
+
+
 def drives():
     """More hard drives, the serial console, and another name for a VM."""
     w = Window(shots="drives")
@@ -965,7 +1078,7 @@ def debian():
     has = lambda name: os.path.exists(images + "/images.json") and name in open(images + "/images.json").read()
     try:
         w.do('click label:"New VM" nth=1', "wait 600"), w.click("Create VM", wait=1500), w.shot("download")
-        making = until(lambda: w.has("Making: Step 2 of") or w.has("Making: Step 3 of"), 150)
+        making = until(lambda: re.search(r"Making: Step [23] of \d+: \w", w.labels()), 150)
         check("the step and how many there are show", making), w.do("wait 3000"), w.shot("output")
         check("what it does shows", w.has("Hide output"))
         w.click("Hide output", wait=300), check("and can be hidden", w.has("Show output")), w.click("Show output")
@@ -1882,7 +1995,39 @@ def two():
         [v.stop() for v in vms.values()], clear(data)
 
 
-PARTS = {"speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "plasma": plasma, "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
+def usb():
+    """A USB disk that does not exist, from the list into a VM and out again."""
+    import json, tempfile
+    from usb_devices import Server
+    server = Server()
+    listing = os.path.join(tempfile.mkdtemp(prefix="mm-"), "usb.json")
+    tell = lambda: open(listing, "w").write(server.listing())
+    tell()
+    os.environ.update(MICROMAN_TEST_USB=listing, MICROMAN_TEST_USB_PORT=str(server.port))
+    w = Window(shots="usb")
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600", 'click label:"Name of the new VM"', 'type "Box"', "wait 300")
+        w.click("Create VM", wait=1500), until(lambda: os.path.exists(w.folder("Box") + "/vm.json")), w.do("wait 800")
+        w.row(0), w.click("Hardware", wait=800)
+        check("USB is off for a new VM", not w.saved("Box")["vm"]["usb"] and not w.has("Connect Test disk"))
+        w.click("USB devices", wait=2500), w.shot("on")
+        check("the devices show when it is on", w.saved("Box")["vm"]["usb"] and w.has("Connect Test disk") and w.has("Connect Test mouse"))
+        w.click("Start", wait=300)
+        vm = w.inside("Box").until("running", 90)
+        w.do("wait 1500"), w.click("Hardware", wait=800), w.click("Connect Test disk", wait=700), w.shot("ask")
+        w.click("Confirm Connect", wait=1500)
+        check("it is in the VM", until(lambda: "1-1" in server.taken, 10) and until(lambda: "sd" in vm.run("lsblk -no NAME,MODEL | grep 'Test disk'"), 15), vm.run("lsblk"))
+        tell(), w.do("wait 3000"), w.shot("in")
+        w.click("Disconnect Test disk", wait=1500)
+        check("and out again", until(lambda: not server.taken, 10) and until(lambda: "Test disk" not in vm.run("lsblk -no MODEL"), 10))
+        tell(), w.do("wait 3000"), w.shot("out")
+        check("it can be connected again", w.has("Connect Test disk"))
+        vm.ask("shutdown"), until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40)
+    finally:
+        w.close(), clear(w.data), shutil.rmtree(os.path.dirname(listing), ignore_errors=True)
+
+
+PARTS = {"usb": usb, "speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "plasma": plasma, "cachyos": cachyos, "cachyos_cosmic": cachyos_cosmic, "debian_cosmic": debian_cosmic, "omarchy": omarchy, "ubuntu": ubuntu, "winserver": windows_choice, "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

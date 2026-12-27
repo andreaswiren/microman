@@ -89,8 +89,10 @@ mod transfer;
 mod tray;
 mod uefi;
 mod update;
+mod usb;
 mod vault;
 mod typing;
+mod windows;
 mod wizard;
 mod writer;
 
@@ -168,6 +170,7 @@ struct Microman {
     name: Entity<InputState>,
     /// The login, address and cloud-init text of the new VM, and of the one shown.
     sizes: sizes::Form,
+    usb: usb::Usb,
     isos: iso::Isos,
     notes: notes::Notes,
     access: access::Access,
@@ -184,6 +187,9 @@ struct Microman {
     draft_3d: Option<bool>,
     /// The same for those that wait to be made.
     make_3d: std::collections::HashMap<String, bool>,
+    /// The system installs itself, as Windows Server can.
+    draft_auto: bool,
+    make_auto: std::collections::HashSet<String>,
     setup_step: usize,
     /// Summary, performance or hardware.
     vm_tab: usize,
@@ -315,6 +321,7 @@ impl Microman {
         _changes.extend(follow);
         let mut this = Self {
             sizes,
+            usb: usb::Usb::default(),
             isos,
             notes,
             access: Default::default(),
@@ -327,6 +334,8 @@ impl Microman {
             new_secret: None,
             draft_3d: None,
             make_3d: Default::default(),
+            draft_auto: false,
+            make_auto: Default::default(),
             page: Page::Overview,
             slim: false,
             high: 800.,

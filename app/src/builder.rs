@@ -1,7 +1,7 @@
 //! Makes the ready-made systems on this PC, from what their own projects
 //! publish. A hidden VM starts Alpine's official ISO file, and that installs
-//! the system on an empty disk (image/live). So nothing of Alpine or Debian
-//! comes with this program.
+//! the system on an empty disk (image/live). So nothing of Alpine, Debian
+//! or CachyOS comes with this program.
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -22,6 +22,9 @@ use crate::template::{ISO, Vm};
 pub struct Kind {
     pub id: &'static str,
     pub name: &'static str,
+    /// Its name in a VM's settings.
+    pub system: &'static str,
+    pub desktop: &'static str,
     pub icon: &'static str,
     /// The size of its disk.
     pub gb: u64,
@@ -36,13 +39,41 @@ pub struct Kind {
 
 pub const ALPINE: &str = "alpine";
 pub const DEBIAN: &str = "debian-13";
-pub const PLASMA: &str = "debian-13-plasma";
+pub const CACHYOS: &str = "cachyos";
+pub const OMARCHY: &str = "omarchy";
+pub const UBUNTU: &str = "ubuntu-26-04";
 
-pub const KINDS: [Kind; 3] = [
-    Kind { id: DEBIAN, name: "Debian 13 with LXQt", icon: "monitor", gb: store::IMAGE_GB, room: 16, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 325., 0.6, 1.2, 280., 0.1, 2.1, 5.7, 40., 3.6, 7.2, 0.3, 2.4, 15.] },
-    Kind { id: PLASMA, name: "Debian 13 with KDE Plasma", icon: "monitor", gb: store::IMAGE_GB, room: 18, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 325., 0.6, 1.2, 330., 0.1, 2.1, 5.7, 40., 3.6, 8., 0.3, 2.4, 18.] },
-    Kind { id: ALPINE, name: "Alpine Linux for terminals", icon: "terminal", gb: 16, room: 2, server: "https://dl-cdn.alpinelinux.org/alpine", tools: "grub grub-bios", memory: 1024, usual: &[8.9, 2.1, 0.6, 10.6, 1.2, 0.6, 0.6] },
+/// Whether a ready-made system has Arch's package manager.
+pub fn pacman(system: &str) -> bool {
+    matches!(system, CACHYOS | OMARCHY)
+}
+
+pub const KINDS: [Kind; 8] = [
+    Kind { id: DEBIAN, system: DEBIAN, desktop: "lxqt", name: "Debian 13 with LXQt", icon: "monitor", gb: store::IMAGE_GB, room: 16, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 325., 0.6, 1.2, 280., 0.1, 2.1, 5.7, 40., 3.6, 7.2, 0.3, 2.4, 15.] },
+    Kind { id: "debian-13-plasma", system: DEBIAN, desktop: "plasma", name: "Debian 13 with KDE Plasma", icon: "monitor", gb: store::IMAGE_GB, room: 18, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 325., 0.6, 1.2, 330., 0.1, 2.1, 5.7, 40., 3.6, 8., 0.3, 2.4, 18.] },
+    Kind { id: "debian-13-cosmic", system: DEBIAN, desktop: "cosmic", name: "Debian 13 with COSMIC", icon: "monitor", gb: store::IMAGE_GB, room: 18, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 325., 0.6, 1.2, 330., 0.1, 2.1, 5.7, 40., 30., 3.6, 8., 0.3, 2.4, 18.] },
+    Kind { id: CACHYOS, system: CACHYOS, desktop: "plasma", name: "CachyOS with KDE Plasma", icon: "monitor", gb: store::IMAGE_GB, room: 18, server: "https://mirror.cachyos.org/repo", tools: "pacman archlinux-keyring gnupg curl lvm2", memory: 4096, usual: &[10.1, 3.3, 1.2, 8.1, 228., 0.3, 1.5, 0.1, 3.3, 0.1, 19.3] },
+    Kind { id: "cachyos-cosmic", system: CACHYOS, desktop: "cosmic", name: "CachyOS with COSMIC", icon: "monitor", gb: store::IMAGE_GB, room: 18, server: "https://mirror.cachyos.org/repo", tools: "pacman archlinux-keyring gnupg curl lvm2", memory: 4096, usual: &[10.1, 3.3, 1.2, 8.1, 228., 0.3, 1.5, 0.1, 3.3, 0.1, 19.3] },
+    Kind { id: UBUNTU, system: UBUNTU, desktop: "gnome", name: "Ubuntu 26.04", icon: "monitor", gb: store::IMAGE_GB, room: 18, server: "https://archive.ubuntu.com/ubuntu", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.1, 3.6, 310., 0.6, 3., 328., 0.1, 2.4, 5.4, 48.3, 3.6, 7.2, 0.3, 2.4, 20.7] },
+    Kind { id: OMARCHY, system: OMARCHY, desktop: "hyprland", name: "Omarchy", icon: "monitor", gb: store::IMAGE_GB, room: 24, server: "https://pkgs.omarchy.org", tools: "pacman archlinux-keyring gnupg curl lvm2", memory: 4096, usual: &[10.1, 3.3, 1.5, 9.9, 191.7, 19.9, 1.8, 0.3, 3.6, 0.1, 37.3] },
+    Kind { id: ALPINE, system: ALPINE, desktop: "none", name: "Alpine Linux for terminals", icon: "terminal", gb: 16, room: 2, server: "https://dl-cdn.alpinelinux.org/alpine", tools: "grub grub-bios", memory: 1024, usual: &[8.9, 2.1, 0.6, 10.6, 1.2, 0.6, 0.6] },
 ];
+
+/// The desktops that a ready-made system can have, the usual one first.
+pub fn desktops(system: &str) -> impl Iterator<Item = &'static str> + '_ {
+    KINDS.iter().filter(move |k| k.system == system).map(|k| k.desktop)
+}
+
+pub fn desktop_name(desktop: &str) -> &'static str {
+    match desktop {
+        "lxqt" => "LXQt",
+        "plasma" => "KDE Plasma",
+        "cosmic" => "COSMIC",
+        "hyprland" => "Hyprland",
+        "gnome" => "GNOME",
+        _ => "None",
+    }
+}
 
 /// Each step of a script says "== " and its name.
 fn told(script: &str) -> usize {
@@ -50,9 +81,22 @@ fn told(script: &str) -> usize {
 }
 
 impl Kind {
+    /// The folder in image/ with its script.
+    fn family(&self) -> &'static str {
+        match self.system {
+            ALPINE => "alpine",
+            id if pacman(id) => "arch",
+            _ => "debian",
+        }
+    }
+
     /// The steps of its scripts, starting the VM, and compressing.
     fn steps(&self) -> usize {
-        let own = if self.id == ALPINE { include_str!("../../image/alpine/build.sh") } else { include_str!("../../image/debian/build.sh") };
+        let own = match self.family() {
+            "alpine" => include_str!("../../image/alpine/build.sh"),
+            "arch" => include_str!("../../image/arch/build.sh"),
+            _ => include_str!("../../image/debian/build.sh"),
+        };
         told(include_str!("../../image/live/etc/local.d/microman.start")) + told(own) + 2
     }
 }
@@ -159,7 +203,7 @@ fn far(usual: &[f32], begun: &[f32], now: f32) -> (f32, f32) {
 /// What the start script and the build scripts are for Alpine's installer (build.rs).
 const OVERLAY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/overlay.tar.gz"));
 
-/// `servers`: of Alpine and of Debian.
+/// `servers`: of Alpine and of the system itself.
 pub fn make(kind: &Kind, images: &Path, iso: &Path, servers: [&str; 2], build: &Build) -> Result<()> {
     servers.iter().try_for_each(|s| check_server(s))?;
     let place = place(images, kind.id);
@@ -199,10 +243,9 @@ fn run(kind: &Kind, images: &Path, place: &Path, system: &System, iso: &Path, se
         ..Vm::default()
     };
     let home = vm.homes()?.remove(0);
-    let what = if kind.id == ALPINE { "alpine" } else { "debian" };
-    let desktop = if kind.id == PLASMA { "plasma" } else { "lxqt" };
+    let (what, id, desktop) = (kind.family(), kind.id, kind.desktop);
     let job = format!(
-        "WHAT={what}\nDESKTOP={desktop}\nTOOLS='{}'\nSERVER='{}'\nMIRROR='{}'\nADDRESS={}/{}\nGATEWAY={}\nADDRESS6={}/{}\nGATEWAY6={}\n",
+        "WHAT={what}\nKIND={id}\nDESKTOP={desktop}\nTOOLS='{}'\nSERVER='{}'\nMIRROR='{}'\nADDRESS={}/{}\nGATEWAY={}\nADDRESS6={}/{}\nGATEWAY6={}\n",
         kind.tools, servers[0].trim_end_matches('/'), servers[1].trim_end_matches('/'), home.ip, home.prefix, home.gateway, home.ip6, home.prefix6, home.gateway6
     );
     fs::write(place.join("job").join("job"), job)?;
@@ -292,7 +335,7 @@ mod tests {
     #[test]
     fn the_steps_are_counted() {
         let steps = KINDS.map(|k| k.steps());
-        assert!(steps[0] > 10 && steps[1] == steps[0] && steps[2] > 4, "{steps:?}");
+        assert!(steps[0] > 10 && steps[1] == steps[0] && steps[2] > 8 && steps[3] > 4, "{steps:?}");
     }
 
     #[test]
@@ -322,7 +365,7 @@ mod tests {
             assert!(!name.ends_with(".sh") || !text.contains(&b'\r'), "{name}");
             files.push(name);
         }
-        for name in ["etc/.default_boot_services", "etc/runlevels/default/local", "etc/local.d/microman.start", "usr/share/microman/alpine/build.sh", "usr/share/microman/debian/build.sh", "usr/share/microman/files/etc/nftables.conf"] {
+        for name in ["etc/.default_boot_services", "etc/runlevels/default/local", "etc/local.d/microman.start", "usr/share/microman/alpine/build.sh", "usr/share/microman/debian/build.sh", "usr/share/microman/arch/cachyos.txt", "usr/share/microman/files/etc/nftables.conf"] {
             assert!(files.iter().any(|f| f == name), "{name} is missing");
         }
     }

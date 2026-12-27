@@ -62,6 +62,18 @@ impl Microman {
         if windows { vm.for_windows() } else { vm }
     }
 
+    /// Windows Server that installs itself.
+    fn choose_windows(&mut self, id: &str) {
+        let (new, old) = (self.iso_draft(id), self.draft.clone());
+        self.draft = Vm { networks: old.networks, addresses: old.addresses, folder: old.folder, disk: new.disk.max(old.disk), ..new };
+        self.draft_auto = true;
+    }
+
+    /// It is installed by hand, from an ISO file.
+    fn by_hand(&self) -> bool {
+        self.draft.is_iso() && !self.draft_auto
+    }
+
     pub fn new_from_iso(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.iso_draft(id);
         self.start_new(draft, String::new(), window, cx);
@@ -93,6 +105,9 @@ impl Microman {
         }
         if let Some(why) = hardware::problem(&self.draft, self.host) {
             return Some((2, why));
+        }
+        if self.draft_auto && let Some(why) = self.new_login.windows_problem(cx) {
+            return Some((3, format!("{why}.")));
         }
         self.new_login.typed(source.is_some_and(Self::has_password), &self.draft, cx).err().map(|why| (3, format!("{why}.")))
     }
@@ -164,16 +179,17 @@ impl Microman {
     pub fn start_from(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let draft = &self.draft;
-        let ready = tile("Debian 13, ready-made", "zap", "With LXQt or KDE Plasma || With the LXQt or KDE Plasma desktop, which you choose in the next step. Your apps are added at the first start.".into(), &t, draft.clone_of.is_empty() && !draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
-            if this.draft.is_iso() || !this.draft.clone_of.is_empty() {
+        let ready = tile("Ready-made", "zap", "Linux or Windows Server, set up for you || Debian 13 with the LXQt, KDE Plasma or COSMIC desktop, CachyOS with KDE Plasma or COSMIC, Ubuntu, Omarchy, or an evaluation of Windows Server. You choose in the next step.".into(), &t, draft.clone_of.is_empty() && !self.by_hand()).on_click(cx.listener(|this, _, _, cx| {
+            if this.by_hand() || !this.draft.clone_of.is_empty() {
                 this.draft = this.new_vm();
             }
             this.new_step = 1;
             cx.notify();
         }));
-        let iso = tile("Install from an ISO file", "disc-3", "Such as Ubuntu, Arch or Windows || Any system with its own installer, such as Ubuntu, Fedora, Arch or Windows.".into(), &t, draft.clone_of.is_empty() && draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
-            if !this.draft.is_iso() || !this.draft.clone_of.is_empty() {
+        let iso = tile("Install from an ISO file", "disc-3", "Such as Ubuntu, Arch or Windows || Any system with its own installer, such as Ubuntu, Fedora, Arch or Windows.".into(), &t, draft.clone_of.is_empty() && self.by_hand()).on_click(cx.listener(|this, _, _, cx| {
+            if !this.by_hand() || !this.draft.clone_of.is_empty() {
                 this.draft = this.iso_draft("");
+                this.draft_auto = false;
             }
             this.new_step = 1;
             cx.notify();
@@ -182,6 +198,7 @@ impl Microman {
             let vm = crate::copies::clone_draft(&m.vm);
             tile(&m.vm.name, "layers", "An exact copy, ready at once || An exact copy, ready at once. It stores only what it changes.".into(), &t, m.vm.name == draft.clone_of).on_click(cx.listener(move |this, _, _, cx| {
                 this.draft = vm.clone();
+                this.draft_auto = false;
                 cx.notify();
             }))
         });
@@ -200,18 +217,55 @@ impl Microman {
 
     fn system_step(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
-        if !self.draft.is_iso() {
-            let plasma = self.draft.desktop == "plasma";
-            let desktop = |id: &'static str, name: &'static str| {
-                crate::option(name, &t, plasma == (id == "plasma")).on_click(cx.listener(move |this, _, _, cx| {
+        if !self.by_hand() {
+            let ids = [&self.draft.dvd, &self.draft.dvd2].map(|d| d.trim_start_matches("iso.").to_owned());
+            let needs = self.iso_sources().into_iter().filter(|s| ids.contains(&s.id));
+            let needs = needs.map(|s| row(if self.has_iso(&s.id) { "circle-check" } else { "download" }, s.name.clone(), if self.has_iso(&s.id) { self.iso_state(&s) } else { s.about.clone() }, &t).child(self.iso_actions(&s, cx)));
+            let needs: Vec<_> = needs.collect();
+            let system = |id: &'static str, desktop: &'static str, name: &'static str| {
+                crate::option(name, &t, self.draft.system == id).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.draft_auto {
+                        (this.draft, this.draft_auto) = (Vm { networks: this.draft.networks.clone(), addresses: this.draft.addresses.clone(), folder: this.draft.folder.clone(), ..this.new_vm() }, false);
+                    }
+                    this.choose_system(id, desktop);
+                    cx.notify();
+                }))
+            };
+            let desktop = |id: &'static str| {
+                crate::option(crate::builder::desktop_name(id), &t, self.draft.desktop == id).on_click(cx.listener(move |this, _, _, cx| {
                     this.draft.desktop = id.into();
                     cx.notify();
                 }))
             };
-            let about = if plasma { "Large and full of settings. Uses about 1 GB of memory" } else { "Small and quick" };
+            let about = match self.draft.desktop.as_str() {
+                "hyprland" => "Tiles its windows, and is used from the keyboard || Press the Windows key and Space for the menu, and the Windows key and K for all shortcuts. While the VM has your keyboard, the Windows key goes to it.",
+                "gnome" => "Ubuntu's own, calm and simple. Uses about 1.5 GB of memory",
+                "plasma" => "Large and full of settings. Uses about 1 GB of memory",
+                "cosmic" => "New, from System76, with windows that can tile themselves",
+                _ => "Small and quick",
+            };
+            let windows = |(id, name): (&'static str, &'static str)| {
+                crate::option(name, &t, self.draft_auto && self.draft.dvd == format!("iso.{id}")).on_click(cx.listener(move |this, _, _, cx| {
+                    this.choose_windows(id);
+                    cx.notify();
+                }))
+            };
+            let windows = row("server", "Windows Server", "An evaluation for 180 days, which installs itself || Microsoft's Standard edition with its desktop, in English. Setup, the drivers and the guest agent need nothing from you. It has to reach the internet within 10 days, and works for 180 days.", &t)
+                .child(h_flex().gap_1().children(crate::windows::SERVERS.map(windows)));
+            if self.draft_auto {
+                let linux = row("monitor", "Linux", "", &t).child(h_flex().gap_1().child(system(crate::builder::DEBIAN, "lxqt", "Debian 13")).child(system(crate::builder::UBUNTU, "gnome", "Ubuntu")).child(system(crate::builder::CACHYOS, "plasma", "CachyOS")).child(system(crate::builder::OMARCHY, "hyprland", "Omarchy")));
+                return v_flex().gap_6().child(card("System", &t, vec![linux, windows])).child(card("Files it needs", &t, needs));
+            }
             return card("System", &t, vec![
-                row("monitor", "Debian 13", "Stable base for work and PAW machines", &t).child(value("Ready-made", &t)),
-                row("layout-dashboard", "Desktop", about, &t).child(h_flex().gap_1().child(desktop("lxqt", "LXQt")).child(desktop("plasma", "KDE Plasma"))),
+                row("monitor", "Linux", match self.draft.system.as_str() {
+                    crate::builder::CACHYOS => "Always the newest programs, tuned for speed || CachyOS is Arch Linux with packages built for newer processors and a kernel of its own. It has updates every day, which come when you choose to update.",
+                    crate::builder::UBUNTU => "The best known, with updates for five years || Ubuntu 26.04 LTS. Firefox and Chromium come as snap packages, at the first start.",
+                    crate::builder::OMARCHY => "Arch Linux, chosen and set up by its makers || Omarchy is Arch Linux with the Hyprland desktop and many programs, ready to use. It has an updater of its own, which Microman uses. About 3 GB is downloaded.",
+                    _ => "Stable base for work and PAW machines",
+                }, &t)
+                    .child(h_flex().gap_1().child(system(crate::builder::DEBIAN, "lxqt", "Debian 13")).child(system(crate::builder::UBUNTU, "gnome", "Ubuntu")).child(system(crate::builder::CACHYOS, "plasma", "CachyOS")).child(system(crate::builder::OMARCHY, "hyprland", "Omarchy"))),
+                row("layout-dashboard", "Desktop", about, &t).child(h_flex().gap_1().children(crate::builder::desktops(&self.draft.system).map(desktop))),
+                windows,
             ]);
         }
         let sources = self.iso_sources().into_iter().filter(|s| s.os != "drivers").map(|s| {
@@ -264,6 +318,19 @@ impl Microman {
         self.draft_3d.unwrap_or_else(|| self.machine(&self.draft.clone_of).is_some_and(|m| m.saved.has_3d()))
     }
 
+    /// Another ready-made system, with those of the chosen apps that it has.
+    fn choose_system(&mut self, id: &str, desktop: &str) {
+        if self.draft.system == id || !self.draft.clone_of.is_empty() {
+            return;
+        }
+        (self.draft.system, self.draft.desktop) = (id.into(), desktop.into());
+        let usual = crate::template::INCLUDED.map(String::from);
+        let mut apps = std::mem::take(&mut self.draft.apps);
+        apps.extend(usual.into_iter().filter(|a| !apps.contains(a)).collect::<Vec<_>>());
+        apps.retain(|a| self.library.app(a).is_some_and(|a| crate::store::has_app(a, id)));
+        self.draft.apps = apps;
+    }
+
     fn new_apps(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let source = self.machine(&self.draft.clone_of).map(|m| &m.vm);
@@ -277,7 +344,7 @@ impl Microman {
             cx.notify();
         });
         let three_d = Some((self.new_3d(), turn as _));
-        let list = self.app_list("new-apps", Some(crate::chooser::Pick { chosen: &self.draft.apps, had: &[], toggle, windows: false, three_d }), &has, 350., cx);
+        let list = self.app_list("new-apps", Some(crate::chooser::Pick { chosen: &self.draft.apps, had: &[], toggle, windows: false, system: &self.draft.system, three_d }), &has, 350., cx);
         let names: Vec<_> = has.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
         section("Apps", &t).when(!names.is_empty(), |d| d.child(note(format!("Already has {}.", names.join(", ")), &t))).child(list)
     }
@@ -304,7 +371,9 @@ impl Microman {
         let homes = vm.homes().unwrap_or_default();
         let addresses = homes.iter().map(|h| format!("{} and {}", h.ip, h.ip6)).collect::<Vec<_>>().join(", ");
         let apps: Vec<_> = vm.apps.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
-        let next = if vm.is_iso() {
+        let next = if self.draft_auto {
+            "Start the VM, and Windows installs itself. It starts again a few times. Then log in as Administrator."
+        } else if vm.is_iso() {
             "Start the VM and follow the system's own installer. The page After install then shows what it still needs."
         } else if missing_system {
             "Debian is downloaded and set up first, which takes a while."

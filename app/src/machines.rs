@@ -509,8 +509,8 @@ impl Microman {
             }
         } else if vm.uefi {
             return Some("Ready-made systems start with BIOS. UEFI is for what you install from an ISO file.".into());
-        } else if !matches!((vm.system.as_str(), vm.desktop.as_str()), (crate::builder::DEBIAN, "lxqt" | "plasma") | (crate::builder::ALPINE, "none")) {
-            return Some("This version runs Debian 13 with LXQt or KDE Plasma, and what you install from an ISO file.".into());
+        } else if !crate::builder::desktops(&vm.system).any(|d| d == vm.desktop) {
+            return Some("This version runs Debian 13 with LXQt, KDE Plasma or COSMIC, CachyOS with KDE Plasma or COSMIC, Ubuntu, Omarchy, and what you install from an ISO file.".into());
         }
         if let Err(e) = vm.homes() {
             return Some(format!("Its addresses: {e:#}."));
@@ -673,7 +673,7 @@ impl Microman {
             }
             // Its first start is over, so only what comes with new apps is run.
             let more = store::first(&self.library, &Vm { bootstrap: vec![], ..vm.clone() }, &old.apps);
-            let (entries, apps) = (store::entries(&self.library), vm.apps != old.apps);
+            let (entries, apps) = (store::entries(&self.library, &vm.system), vm.apps != old.apps);
             let written = more.and_then(|more| {
                 Saved::change(&place, |s| {
                     (s.vm, s.starred) = (vm, starred);
@@ -821,7 +821,7 @@ impl Microman {
         };
         let mut saved = Saved {
             keyboard: self.settings.keyboard.clone(),
-            entries: store::entries(&self.library),
+            entries: store::entries(&self.library, &vm.system),
             created: chrono::Utc::now().timestamp(),
             ..Saved::default()
         };
@@ -852,6 +852,10 @@ impl Microman {
         }
         if let Some(on) = self.make_3d.remove(&vm.name) {
             saved.set_3d(on);
+        }
+        if self.make_auto.remove(&vm.name) {
+            // An empty disk starts nothing, so the DVD is next. Later the disk does.
+            (saved.auto, vm.boot) = (crate::windows::BEGIN.into(), vec!["disk".into(), "dvd".into()]);
         }
         saved.vm = vm.clone();
         fs::create_dir_all(&place)?;

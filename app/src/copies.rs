@@ -41,6 +41,7 @@ impl Microman {
         self.draft = draft;
         self.new_step = 0;
         self.draft_3d = None;
+        self.draft_auto = false;
         self.new_login.of(None);
         self.name.update(cx, |field, cx| field.set_value(name, window, cx));
         self.go(Page::New, cx);
@@ -148,6 +149,9 @@ impl Microman {
         let iso = vm.is_iso();
         if let Some(on) = self.draft_3d.take() {
             self.make_3d.insert(name.clone(), on);
+        }
+        if std::mem::take(&mut self.draft_auto) {
+            self.make_auto.insert(name.clone());
         }
         self.make(vm, cx);
         let made = self.machines.iter().position(|m| m.vm.name == name);

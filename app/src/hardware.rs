@@ -228,6 +228,7 @@ impl Microman {
             .child(card("Processors, memory and disk", &t, [cpus, memory, disk].into_iter().chain(i.map(|i| self.drive_rows(i, fixed, cx)).unwrap_or_default()).collect()).children(tight).children(problem(vm, host).map(|p| div().pl_1().text_sm().text_color(t.danger).child(p))))
             .when(vm.is_iso(), |d| d.child(self.dvd_card(i, locked, cx)))
             .child(self.security_card(i, locked, cx))
+            .children(i.filter(|i| !self.machines[*i].vm.master).map(|i| self.usb_card(i, locked, cx)))
             .children(i.filter(|i| !self.machines[*i].vm.master).map(|i| self.console_card(i, cx)))
             .child(
                 card("Network adapters", &t, adapters)

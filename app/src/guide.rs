@@ -48,7 +48,7 @@ const SHARE: &str = "sudo mkdir -p /mnt/shared\nsudo mount -t 9p -o trans=virtio
 
 impl Microman {
     /// The VM's hardware can only be exchanged while it is off, its DVDs always.
-    fn set_vm(&mut self, i: Option<usize>, cx: &mut Context<Self>, f: impl FnOnce(&mut Vm)) {
+    pub fn set_vm(&mut self, i: Option<usize>, cx: &mut Context<Self>, f: impl FnOnce(&mut Vm)) {
         match i {
             Some(i) => f(&mut self.machines[i].vm),
             None => f(&mut self.draft),
@@ -176,7 +176,7 @@ impl Microman {
             crate::chooser::tick(&mut this.windows_apps, id);
             cx.notify();
         });
-        let list = self.app_list("windows-apps", Some(crate::chooser::Pick { chosen: &self.windows_apps, had: &[], toggle, windows: true, three_d: None }), &[], 480., cx);
+        let list = self.app_list("windows-apps", Some(crate::chooser::Pick { chosen: &self.windows_apps, had: &[], toggle, windows: true, system: "", three_d: None }), &[], 480., cx);
         let wanted: Vec<String> = self.windows_apps.iter().filter(|id| windows_command(&[id.as_str()]).is_some()).cloned().collect();
         let ids: Vec<&str> = wanted.iter().map(String::as_str).collect();
         let command = windows_command(&ids).unwrap_or_default();

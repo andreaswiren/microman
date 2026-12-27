@@ -22,6 +22,7 @@ import base64
 import contextlib
 import fcntl
 import glob
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -29,6 +30,8 @@ import os
 import pwd
 import queue
 import re
+import select
+import shlex
 import shutil
 import signal
 import struct
@@ -51,6 +54,15 @@ MENU = "/usr/local/share/applications"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LANG": "C.UTF-8",
        "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}
 APT = ["apt-get", "-y", "-q", "-o", "DPkg::Lock::Timeout=900", "-o", "APT::Color=0", "-o", "Dpkg::Use-Pty=0"]
+# CachyOS and other systems on Arch have another package manager.
+PACMAN = os.path.exists("/usr/bin/pacman")
+# Omarchy has an updater and a login screen of its own too.
+OMARCHY = os.path.exists("/usr/bin/omarchy-update")
+UBUNTU = os.path.exists("/etc/gdm3/custom.conf")
+# Ubuntu's packages with these names only fetch a snap, and leave it behind.
+SNAPS = {"firefox": "firefox", "chromium-browser": "chromium"}
+SERVER = ("https://stable-mirror.omarchy.org/core/os/x86_64/core.db" if OMARCHY else "https://geo.mirror.pkgbuild.com/lastupdate" if PACMAN
+          else "https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease" if UBUNTU else "https://deb.debian.org/debian/dists/trixie/InRelease")
 inner_lock = threading.Lock()
 send_lock = threading.Lock()
 NAME = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
@@ -76,6 +88,50 @@ def apt_lock():
     with inner_lock, open("/run/compact-apps.lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
+
+
+def system_packages(req, *names, sync=True):
+    """Brings the system up to date and installs these. Arch does not support
+    one without the other."""
+    if not PACMAN:
+        if sync:
+            req.run(APT + ["update"])
+        return req.run(APT + ["install", "--no-install-recommends", *names]) if names else req.run(APT + ["dist-upgrade"])
+    # Somebody may be using it in a terminal.
+    for _ in range(450):
+        if not os.path.exists("/var/lib/pacman/db.lck"):
+            break
+        time.sleep(2)
+    if OMARCHY:
+        # Its updater does more than pacman, and refuses pacman without it.
+        if sync and "NOPASSWD" in open("/etc/sudoers.d/90-lxqt").read():
+            req.as_user(["omarchy-update", "-y"])
+        elif not names:
+            raise Failed("Omarchy asks for your password when it updates. Choose Update in its own menu in the VM.")
+        return names and req.run(["pacman", "-S", "--needed", "--noconfirm", "--noprogressbar", *names])
+    if sync:
+        # New signing keys come first, or the new packages are not trusted.
+        rings = [k for k in ("archlinux-keyring", "cachyos-keyring") if installed(k)]
+        req.run(["pacman", "-Sy", "--needed", "--noconfirm", "--noprogressbar", *rings])
+    req.run(["pacman", "-Su", "--needed", "--noconfirm", "--noprogressbar", *names])
+
+
+def reboot_required():
+    """Debian says so itself. Arch removes the files of the kernel that runs."""
+    return not os.path.isdir("/usr/lib/modules/" + os.uname().release) if PACMAN else os.path.exists("/run/reboot-required")
+
+
+def session_env():
+    """Where the programs of whoever uses the desktop find it."""
+    env = {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/run/user/1000", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"}
+    for path in sorted(glob.glob("/run/user/1000/wayland-?")):
+        env["WAYLAND_DISPLAY"] = os.path.basename(path)
+    # What lets X11 programs in there, where the desktop has a file for that.
+    for path in glob.glob("/run/user/1000/xauth_*"):
+        env["XAUTHORITY"] = path
+    for path in glob.glob("/run/user/1000/.mutter-Xwaylandauth.*"):
+        env["XAUTHORITY"] = path
+    return env
 
 
 class Session:
@@ -126,7 +182,7 @@ class Session:
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games", "LANG": "C.UTF-8", "TERM": "xterm-256color", "COLORTERM": "truecolor",
                "HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name, "SHELL": user.pw_shell}
         if os.path.isdir(run):
-            env.update(XDG_RUNTIME_DIR=run, DBUS_SESSION_BUS_ADDRESS=f"unix:path={run}/bus", DISPLAY=":0")
+            env.update(session_env())
         self.master, slave = os.openpty()
         try:
             self.size(request.msg)
@@ -203,8 +259,7 @@ class Request:
         env = {**ENV, "PATH": "/usr/local/sbin:/usr/local/bin:" + ENV["PATH"]}
         argv = ["/bin/bash", "-c", self.msg["cmd"]]
         if user != "root":
-            env.update(HOME=f"/home/{user}", USER=user, DISPLAY=":0", XDG_RUNTIME_DIR="/run/user/1000",
-                       DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus")
+            env.update(session_env(), HOME=f"/home/{user}", USER=user)
             argv = ["setpriv", "--reuid", user, "--regid", user, "--init-groups"] + argv
         return {"rc": self.run(argv, env, check=False, given=self.msg.get("input"))}
 
@@ -217,13 +272,19 @@ class Request:
             if session.master is not None:
                 os.close(session.master)
 
+    def as_user(self, argv, check=True):
+        """In the desktop of whoever uses it."""
+        user, home = desktop().pw_name, desktop().pw_dir
+        env = {**ENV, "PATH": "/usr/local/bin:/usr/bin", **session_env(), "HOME": home, "USER": user, "LOGNAME": user, "OMARCHY_PATH": "/usr/share/omarchy"}
+        return self.run(["setpriv", "--reuid", user, "--regid", user, "--init-groups"] + argv, env, check=check)
+
     def op_info(self):
         def out(cmd):
             return subprocess.run(cmd, shell=True, env=ENV, capture_output=True, text=True).stdout.strip()
-        return {"debian": out("cat /etc/debian_version"), "kernel": out("uname -r"),
+        return {"debian": out("cat /etc/debian_version 2>/dev/null || . /etc/os-release; echo $PRETTY_NAME") if PACMAN else out("cat /etc/debian_version"), "kernel": out("uname -r"),
                 "image": out("cat /etc/compact-lxqt-release"),
-                "rebootRequired": os.path.exists("/run/reboot-required"),
-                "upgradable": int(out("apt-get -s dist-upgrade 2>/dev/null | grep -c ^Inst") or 0),
+                "rebootRequired": reboot_required(),
+                "upgradable": int(out("pacman -Qu | wc -l" if PACMAN else "apt-get -s dist-upgrade 2>/dev/null | grep -c ^Inst") or 0),
                 "lastUpdate": out("stat -c %Y /var/lib/compact-lxqt/last-update /var/lib/apt/periodic/unattended-upgrades-stamp 2>/dev/null | sort -n | tail -1"),
                 "diskFree": out("df -h --output=avail / | tail -1"), "packages": load(STATE)}
 
@@ -246,13 +307,12 @@ class Request:
             raise Failed("set a password first")
         # A VM without a desktop of its own starts nothing on its screen.
         screen = os.path.realpath("/etc/systemd/system/getty@tty1.service") != "/dev/null"
-        if ask and screen and not installed("lightdm-gtk-greeter"):
+        if ask and screen and not OMARCHY and not UBUNTU and not installed("lightdm-gtk-greeter"):
             with apt_lock():
                 wait_for_network(self)
                 self.run(["systemctl", "mask", "--runtime", "lightdm"], check=False)
                 try:
-                    self.run(APT + ["update"])
-                    self.run(APT + ["install", "--no-install-recommends", "lightdm", "lightdm-gtk-greeter"])
+                    system_packages(self, "lightdm", "lightdm-gtk-greeter", *(["xorg-server"] if PACMAN else [] if installed("xserver-xorg-core") else ["xserver-xorg-core"]))
                 finally:
                     self.run(["systemctl", "unmask", "--runtime", "lightdm"], check=False)
         if name != old:
@@ -263,21 +323,35 @@ class Request:
         write("/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf",
               f"[Service]\nExecStart=\nExecStart=-/sbin/agetty {'' if ask else f'--autologin {name} '}--keep-baud 115200 - xterm-256color\n")
         if screen and installed("lightdm-gtk-greeter"):
-            write("/usr/share/xsessions/compact.desktop", '[Desktop Entry]\nType=Application\nName=Desktop\nExec=sh -c "exec sh $HOME/.xinitrc"\n')
+            if os.path.exists("/usr/local/bin/compact-session"):
+                write("/usr/share/wayland-sessions/compact.desktop", '[Desktop Entry]\nType=Application\nName=Desktop\nExec=/usr/local/bin/compact-session\n')
+            else:
+                write("/usr/share/xsessions/compact.desktop", '[Desktop Entry]\nType=Application\nName=Desktop\nExec=sh -c "exec sh $HOME/.xinitrc"\n')
             write("/etc/lightdm/lightdm.conf.d/50-compact.conf", "[Seat:*]\nuser-session=compact\ngreeter-hide-users=false\nallow-guest=false\n")
             self.run(["systemctl", "disable" if ask else "enable", "getty@tty1"], check=False)
             self.run(["systemctl", "enable" if ask else "disable", "lightdm"], check=False)
             if ask:
                 self.run(["systemctl", "set-default", "graphical.target"], check=False)
+        if UBUNTU:
+            write("/etc/gdm3/custom.conf", f"[daemon]\nAutomaticLoginEnable={'false' if ask else 'true'}\nAutomaticLogin={name}\n")
+            # Nothing locks the screen of somebody without a password.
+            write("/etc/dconf/db/local.d/microman-lock", f"[org/gnome/desktop/screensaver]\nlock-enabled={'true' if ask else 'false'}\n\n[org/gnome/desktop/session]\nidle-delay=uint32 {600 if ask else 0}\n")
+            self.run(["dconf", "update"])
+        if OMARCHY:
+            self.run(["omarchy-system-login", name] + ([] if ask else ["--autologin"]))
+            # Nothing locks the screen of somebody without a password.
+            self.as_user(["omarchy-toggle-idle", "allow-idle" if ask else "stay-awake"], check=False)
         self.run(["systemctl", "daemon-reload"])
+        if OMARCHY and os.path.exists("/run/greetd.run"):
+            os.unlink("/run/greetd.run")  # With it there, greetd logs nobody in by itself again.
         if name != old and screen:
-            self.run(["systemctl", "restart", "lightdm" if ask else "getty@tty1"])
+            self.run(["systemctl", "restart", "greetd" if OMARCHY else "gdm3" if UBUNTU else "lightdm" if ask else "getty@tty1"])
         self.say(f"{name} logs in {'with a password' if ask else 'by itself'}")
 
     def rename(self, old, new):
         """The number and all files stay. The old folder's name leads to the new one."""
         self.say(f"renaming {old} to {new}")
-        for unit in ("getty@tty1", "serial-getty@ttyS0", "lightdm"):
+        for unit in ("getty@tty1", "serial-getty@ttyS0", "greetd" if OMARCHY else "gdm3" if UBUNTU else "lightdm"):
             self.run(["systemctl", "stop", unit], check=False)
         self.run(["loginctl", "terminate-user", old], check=False)
         for i in range(50):
@@ -368,7 +442,8 @@ class Request:
             self.say(f"nat{n}: " + ", ".join(f"{me} through {gateway}" for me, gateway in kinds))
         # The early boot stage names them too, from its own copy of these files.
         if len(adapters) > 1 and any(before.get(f) != text for f, text in links().items()):
-            self.run(["update-initramfs", "-u", "-k", "all"])
+            if not PACMAN:  # where that stage does not know the adapters
+                self.run(["update-initramfs", "-u", "-k", "all"])
 
     def op_cloud_init(self):
         """Gives cloud-init its user-data and runs it as at a first start.
@@ -391,8 +466,11 @@ class Request:
         if not installed("cloud-init"):
             with apt_lock():
                 wait_for_network(self)
-                self.run(APT + ["update"])
-                self.run(APT + ["install", "--no-install-recommends", "-o", "Dpkg::Options::=--force-confold", "cloud-init"])
+                if PACMAN:
+                    system_packages(self, "cloud-init")
+                else:
+                    self.run(APT + ["update"])
+                    self.run(APT + ["install", "--no-install-recommends", "-o", "Dpkg::Options::=--force-confold", "cloud-init"])
         with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
             f.write(text)
             f.flush()
@@ -417,13 +495,15 @@ class Request:
     def op_update(self):
         with apt_lock():
             wait_for_network(self)
-            self.run(APT + ["update"])
-            self.run(APT + ["dist-upgrade"])
-            self.run(APT + ["autoremove", "--purge"])
-            self.run(["apt-get", "clean"])
+            system_packages(self)
+            if PACMAN:
+                self.run(["pacman", "-Scc", "--noconfirm"], check=False)
+            else:
+                self.run(APT + ["autoremove", "--purge"])
+                self.run(["apt-get", "clean"])
             update_apps(self)
             touch("/var/lib/compact-lxqt/last-update")
-        return {"rebootRequired": os.path.exists("/run/reboot-required")}
+        return {"rebootRequired": reboot_required()}
 
     def op_sync(self):
         """Make the installed optional packages match the manager's list."""
@@ -442,8 +522,12 @@ class Request:
                 self.say(f"== Removing {d['name']}")
                 try:
                     old = [p for p in d["packages"] if installed(p) and p not in keep]
+                    if UBUNTU and any(p in SNAPS for p in old):
+                        self.run(["apt-mark", "unhold", *[p for p in old if p in SNAPS]])
                     if old:
-                        self.run(APT + ["purge"] + old)
+                        self.run(["pacman", "-Rns", "--noconfirm"] + old if PACMAN else APT + ["purge"] + old)
+                    for snap in [SNAPS[p] for p in old if UBUNTU and p in SNAPS]:
+                        self.run(["snap", "remove", "--purge", snap])
                     if commands(d):
                         remove_archive(d)
                     remove_menu(d)
@@ -473,17 +557,26 @@ class Request:
             missing = [d for d in want.values() if not (ours(d) and present(d))]
             if missing:
                 wait_for_network(self)
+            if missing and PACMAN:
+                system_packages(self)
             for d in missing:
                 self.say(f"== Installing {d['name']}")
                 try:
-                    install(self, d)
+                    if PACMAN:
+                        system_packages(self, *d["packages"], sync=False)
+                    else:
+                        install(self, d)
                 except Exception as e:
                     errors[d["id"]] = str(e)
                     self.say(f"!! {d['name']}: {e}")
-            if remove:
-                self.run(APT + ["autoremove", "--purge"], check=False)
-            if remove or missing:
-                self.run(["apt-get", "clean"], check=False)
+            if PACMAN:
+                if missing:
+                    self.run(["pacman", "-Scc", "--noconfirm"], check=False)
+            else:
+                if remove:
+                    self.run(APT + ["autoremove", "--purge"], check=False)
+                if remove or missing:
+                    self.run(["apt-get", "clean"], check=False)
             for d in want.values():
                 if d["id"] not in errors and present(d):
                     state[d["id"]] = True
@@ -496,6 +589,8 @@ class Request:
 # ---- package helpers
 
 def checked(d):
+    # Its part for the desktop has another name on the other desktops.
+    d["packages"] = [next((o for o in ("libreoffice-kf6", "libreoffice-gtk3") if installed(o)), p) if p == "libreoffice-qt6" and not PACMAN and not installed(p) else p for p in d["packages"]]
     if not NAME.match(d["id"]) or not all(NAME.match(p) for p in d["packages"]) or not (d["packages"] or commands(d)) or not all(NEED.match(p) for p in d.get("needs", [])):
         raise Failed("invalid catalog entry")
     if not all(re.fullmatch(r"[A-Z_]+", k) and re.fullmatch(r"[A-Za-z0-9/._-]+", v) for k, v in d.get("env", {}).items()):
@@ -539,6 +634,8 @@ def commands(d):
 
 
 def installed(pkg):
+    if PACMAN:
+        return subprocess.run(["pacman", "-Qq", pkg], capture_output=True, env=ENV).returncode == 0
     r = subprocess.run(["dpkg-query", "-W", "-f", "${db:Status-Status}", pkg], capture_output=True, text=True, env=ENV)
     return r.stdout == "installed"
 
@@ -748,7 +845,13 @@ def install(req, d):
         install_release(req, d, needs)
     else:
         req.run(APT + ["update"])
-        req.run(APT + ["install"] + d["packages"])
+        snaps = [p for p in d["packages"] if UBUNTU and p in SNAPS]
+        # One of these asks for a terminal of its own, though it says nothing there.
+        quiet = "bash -o pipefail -c " + shlex.quote(shlex.join(APT + ["install"] + d["packages"]) + " | cat")
+        req.run(["script", "-qec", quiet, "/dev/null"] if snaps else APT + ["install"] + d["packages"])
+        if snaps:
+            # The snap keeps itself up to date, and these have nothing more to give.
+            req.run(["apt-mark", "hold", *snaps])
         add_menu(d)
         if needs or d.get("refresh"):
             apps = load(APPS)
@@ -903,8 +1006,77 @@ def remove_archive(d):
     shutil.rmtree(os.path.join(ARCHIVES, d["id"]), ignore_errors=True)
 
 
+COSMIC = {
+    "server": "https://apt.pop-os.org/release",
+    "suite": "noble",
+    "key": "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x63C46DF0140D738961429F4E204DD8AEC33A7AFF",
+    "fingerprint": "63C46DF0140D738961429F4E204DD8AEC33A7AFF",
+    "packages": ["cosmic-session", "cosmic-term", "cosmic-edit", "cosmic-player", "cosmic-viewer", "cosmic-monitor", "cosmic-wallpapers"],
+    # Nothing else may come from there: no kernels, no drivers.
+    "allowed": re.compile(r"cosmic-[a-z-]+|xdg-desktop-portal-cosmic|pop-(launcher|fonts|icon-theme|sound-theme)|adw-gtk3"),
+}
+
+
+def install_cosmic(req):
+    """Installs or updates COSMIC on Debian, from System76's packages.
+
+    Debian's own apt refuses their key, because that was bound to its name with
+    SHA-1. Here the key is known by its fingerprint, so the name does not
+    matter: it signs the list, the list has the checksum of every package."""
+    at = f"{COSMIC['server']}/dists/{COSMIC['suite']}/"
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as home:
+        path = lambda name: os.path.join(home, name)
+        write(path("key.gpg"), pinned_key(COSMIC["fingerprint"], COSMIC["key"]))
+        write(path("InRelease"), fetch(at + "InRelease", 1 << 22))
+        said = subprocess.run(["gpgv", "--homedir", home, "--keyring", path("key.gpg"), "--status-fd", "1", "--output", path("Release"), path("InRelease")], capture_output=True, text=True, env=ENV)
+        if said.returncode or not re.search(rf"^\[GNUPG:\] VALIDSIG .*{COSMIC['fingerprint']}$", said.stdout, re.M):
+            raise Failed("COSMIC's package list is not signed with the right key: " + said.stderr.strip())
+        with open(path("Release")) as f:
+            sums = f.read().split("\nSHA256:\n", 1)[1]
+        want = re.search(r"^ ([0-9a-f]{64}) +\d+ main/binary-amd64/Packages\.gz$", sums, re.M)[1]
+        listed = fetch(at + "main/binary-amd64/Packages.gz", 1 << 26)
+        if hashlib.sha256(listed).hexdigest() != want:
+            raise Failed("COSMIC's package list does not match its checksum")
+        known = {}
+        for text in gzip.decompress(listed).decode().split("\n\n"):
+            p = dict(line.split(": ", 1) for line in text.split("\n") if ": " in line and line[0] != " ")
+            if COSMIC["allowed"].fullmatch(p.get("Package", "")) and (p["Package"] not in known or newer(p["Version"], known[p["Package"]]["Version"])):
+                known[p["Package"]] = p
+        todo, want = list(COSMIC["packages"]), {}
+        while todo:
+            p = known.get(todo.pop())
+            if p and p["Package"] not in want:
+                want[p["Package"]] = p
+                todo += re.findall(r"(?:^|[,|]) *([a-z0-9.+-]+)", p.get("Depends", ""))
+        out = subprocess.run(["dpkg-query", "-W", "-f", "${Package} ${Version}\n"], capture_output=True, text=True, env=ENV).stdout
+        have = dict(line.split(" ") for line in out.splitlines())
+        files = []
+        for name, p in sorted(want.items()):
+            if name in have and not newer(p["Version"], have[name]):
+                continue
+            req.say(f"downloading {name} {p['Version']}")
+            data = fetch(f"{COSMIC['server']}/{p['Filename']}", 1 << 28)
+            if hashlib.sha256(data).hexdigest() != p["SHA256"]:
+                raise Failed(f"{name} does not match its checksum")
+            write(path(name + ".deb"), data)
+            files.append(path(name + ".deb"))
+        if not files:
+            return req.say("COSMIC is up to date")
+        os.chmod(home, 0o755)
+        req.run(APT + ["install", "--no-install-recommends", *files])
+
+
+def newer(version, than):
+    return subprocess.run(["dpkg", "--compare-versions", version, "gt", than], env=ENV).returncode == 0
+
+
 def update_apps(req):
     errors = {}
+    if not PACMAN and installed("cosmic-session"):
+        try:
+            install_cosmic(req)
+        except Exception as e:
+            errors["cosmic"] = str(e)
     for i, app in load(APPS).items():
         if "entry" not in app:
             continue  # Debian's updates take care of it.
@@ -991,13 +1163,13 @@ def save(path, state):
 def wait_for_network(req):
     for attempt in range(30):
         try:
-            urllib.request.urlopen("https://deb.debian.org/debian/dists/trixie/InRelease", timeout=5).close()
+            urllib.request.urlopen(SERVER, timeout=5).close()
             return
         except OSError:
             if attempt == 0:
                 req.say("waiting for the network...")
             time.sleep(2)
-    raise Failed("the Debian archive cannot be reached")
+    raise Failed("the package servers cannot be reached")
 
 
 def grow_disk():
@@ -1019,8 +1191,59 @@ def grow_disk():
         print("disk not grown:", e)
 
 
+def follow_screen():
+    """COSMIC and Hyprland read which sizes a screen has only when it is connected. So when
+    the window got another size, the screen is taken out and put in again.
+    Hyprland does not bear that, but takes a size it is told."""
+    screen = (glob.glob("/sys/class/drm/card*-Virtual-1") or [""])[0]
+    desktop_ = next((d for d in ("cosmic-comp", "Hyprland") if shutil.which(d)), None)
+    if not desktop_ or not screen:
+        return
+
+    def status(what):
+        with open(screen + "/status", "w") as f:
+            f.write(what)
+
+    def size():
+        status("detect")  # reads the sizes again
+        with open(screen + "/modes") as f:
+            return f.readline()
+
+    def tell():
+        with open(screen.rsplit("-Virtual", 1)[0] + "/uevent", "w") as f:
+            f.write("change")
+
+    def told():
+        user, (wide, high) = desktop(), re.findall(r"\d+", now)[:2]
+        for path in glob.glob("/run/user/1000/hypr/*/"):
+            env = {**ENV, **session_env(), "HYPRLAND_INSTANCE_SIGNATURE": os.path.basename(path.rstrip("/"))}
+            # It makes a mode of its own, only with a width in steps of 8.
+            mode = f'hl.monitor({{ output = "Virtual-1", mode = "{int(wide) // 8 * 8}x{high}@60", position = "auto", scale = 1 }})'
+            subprocess.run(["runuser", "-u", user.pw_name, "--", "timeout", "5", "hyprctl", "eval", mode], env=env, stdout=subprocess.DEVNULL)
+
+    while subprocess.run(["pgrep", "-x", desktop_], stdout=subprocess.DEVNULL).returncode:
+        time.sleep(0.5)
+    now = size()
+    with subprocess.Popen(["udevadm", "monitor", "--kernel", "--subsystem-match=drm"], stdout=subprocess.PIPE) as events:
+        os.set_blocking(events.stdout.fileno(), False)
+        while True:
+            select.select([events.stdout], [], [])
+            # Until the window stays as it is.
+            while select.select([events.stdout], [], [], 0.6)[0]:
+                if not events.stdout.read():
+                    return
+            if size() != now:
+                now = size()
+                if desktop_ == "Hyprland":
+                    told()
+                    continue
+                status("off"), tell(), time.sleep(0.4)
+                status("detect"), tell()
+
+
 def main():
     grow_disk()
+    threading.Thread(target=follow_screen, daemon=True).start()
     while not os.path.exists(PORT):
         time.sleep(0.5)
     fd = os.open(PORT, os.O_RDWR)
@@ -1056,7 +1279,9 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["update-apps"]:
+    if sys.argv[1:] == ["install-cosmic"]:
+        install_cosmic(Terminal())
+    elif sys.argv[1:] == ["update-apps"]:
         with apt_lock():
             update_apps(Terminal())
     else:

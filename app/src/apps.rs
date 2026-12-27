@@ -688,6 +688,6 @@ mod tests {
         only.check().unwrap();
         assert!(Own { install: String::new(), ..only.clone() }.check().is_err());
         let lib = with_own(Library::builtin().unwrap(), &[only]);
-        assert!(!store::entries(&lib).iter().any(|e| e["id"] == "zed"), "nothing for the VM's package manager");
+        assert!(!store::entries(&lib, "debian-13").iter().any(|e| e["id"] == "zed"), "nothing for the VM's package manager");
     }
 }

@@ -1,0 +1,14 @@
+# --- COSMIC
+cosmic-session
+cosmic-terminal
+cosmic-text-editor
+cosmic-player
+cosmic-viewer
+cosmic-monitor
+cosmic-wallpapers
+xdg-desktop-portal-gtk
+gnome-keyring
+gvfs
+file-roller
+evince
+papirus-icon-theme

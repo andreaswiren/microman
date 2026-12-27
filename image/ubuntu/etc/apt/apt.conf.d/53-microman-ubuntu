@@ -1,0 +1,6 @@
+// Together with 52-compact-updates: Ubuntu's own updates.
+Unattended-Upgrade::Origins-Pattern {
+  "origin=Ubuntu,suite=resolute,label=Ubuntu";
+  "origin=Ubuntu,suite=resolute-updates,label=Ubuntu";
+  "origin=Ubuntu,suite=resolute-security,label=Ubuntu";
+};

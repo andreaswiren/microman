@@ -5,11 +5,14 @@ desktops and test systems. Every system, network, app and VM is described by a
 readable template.
 
 The program is in `app/` (Rust and GPUI Kit). It makes, runs, copies and backs up
-real Debian VMs. State on 26 December 2026:
+real Debian VMs. State on 27 December 2026:
 
 | Works, tested with real VMs or files | Can be prepared, but does nothing yet |
 |---|---|
-| Debian 13 with LXQt: making, starting, hardware, live screens | Other ready-made systems and desktops, answer files |
+| Ready-made systems: Debian 13 (LXQt, KDE Plasma, COSMIC), CachyOS (KDE Plasma, COSMIC), Ubuntu 26.04, Omarchy | Bazzite, GNOME on Debian, answer files for ISO files of your own |
+| Hardware of a VM and its live screens | |
+| Windows Server 2025 and 2022 that install themselves: written, not tried with Microsoft's files | |
+| USB devices through usbipd-win, optional (with made-up devices: disk, mouse, microphone; no real one tried yet) | |
 | Own ISO files with a guided setup, boot order and DVD (with a small test system; no real installer tried yet) | |
 | Limited network over IPv4 and IPv6, with allow-lists, traffic log, statistics, alerts | NAT, bridged and private networks, VLAN, DHCP |
 | Up to 8 network adapters, each with its own IPv4 and IPv6 address | |
@@ -218,7 +221,7 @@ A second VM with the same choice starts from that layer.
 |---|---|---|---|
 | Debian 13 | LXQt, KDE Plasma 6.3, GNOME 48, COSMIC 1.12 | Made on the PC | LXQt runs. The full Plasma (1.6 GB) and GNOME (1.0 GB) downloads resolve. COSMIC installs, but has not been started. |
 | Fedora 45 | GNOME 51, KDE Plasma 6.8, COSMIC 1.12 | Official cloud image | Versions and image exist |
-| Ubuntu 26.10 | Ubuntu GNOME | Official cloud image, 820 MB | Image exists |
+| Ubuntu 26.04 LTS | Ubuntu GNOME | Made on the PC from Ubuntu's own packages | Being tested |
 | Arch Linux | Plasma, GNOME, COSMIC | Official VM image, 484 MB | Image and signature exist |
 | CachyOS | Plasma | Official ISO, 3.0 GB | ISO, checksum and signature exist |
 | Omarchy 4.6 | Omarchy | Official ISO, 6.0 GB | ISO exists; how to verify it is still open |

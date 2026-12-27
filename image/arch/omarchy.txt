@@ -1,0 +1,37 @@
+# Omarchy. This is what comes first; the rest is the list inside its own package
+# "omarchy" (build.sh), so it always fits the version.
+base
+linux-omarchy
+mkinitcpio
+grub
+lvm2
+e2fsprogs
+zram-generator
+sudo
+git
+curl
+python
+python-pyqt6
+qt6-svg
+wl-clipboard
+mesa
+mesa-utils
+vulkan-virtio
+xorg-xwayland
+# A font that others only ask for some font. Omarchy's own list has this one.
+maplemono-nf-cn-basic
+pipewire-pulse
+pipewire-alsa
+openssh
+wget
+bind
+mtr
+duf
+ncdu
+gping
+firefox
+firefox-i18n-sv-se
+libreoffice-fresh-sv
+omarchy-keyring
+omarchy-settings
+omarchy

@@ -55,8 +55,10 @@ def get(number):
 
 text = lambda t: put(text=(t + "\0").encode("utf-16-le"))
 windows_text = lambda: bytes(get(13)).decode("utf-16-le").split("\0")[0]
-paste = "xclip -selection clipboard -o"
-copy = lambda what, kind="UTF8_STRING": f"{what} | (setsid xclip -selection clipboard -t {kind} -i >/dev/null 2>&1)"
+wayland = bool(OTHER)
+paste = "wl-paste -n" if wayland else "xclip -selection clipboard -o"
+tool = "wl-copy" if wayland else "xclip"
+copy = lambda what, kind="UTF8_STRING": f"{what} | wl-copy{'' if kind == 'UTF8_STRING' else ' -t ' + kind} >/dev/null 2>&1" if wayland else f"{what} | (setsid xclip -selection clipboard -t {kind} -i >/dev/null 2>&1)"
 
 
 def until(what, f, most=15):
@@ -77,14 +79,14 @@ with Runner(APP, test_system(), name="Clip", key=key) as vm:
     log = open(vm.folder + "/logs/vm.log").read() + open(vm.folder + "/logs/engine.log").read()
     check("the key is not in a log", key not in log)
     for _ in range(100):
-        if vm.run("pgrep -f compact-agent; which xclip") and "xclip" in vm.run("which xclip"):
+        if vm.run("pgrep -f compact-agent; which {tool}".format(tool=tool)) and tool in vm.run(f"which {tool}"):
             break
         time.sleep(0.2)
-    has = "xclip" in vm.run("which xclip")
+    has = tool in vm.run(f"which {tool}")
     if not has:
         vm.run("apt-get update -q && apt-get install -yq xclip", root=True, timeout=120)
-    check("xclip for the test", "xclip" in vm.run("which xclip"))
-    vm.run(f"echo -n nothing | xclip -selection clipboard -i >/dev/null 2>&1")
+    check(f"{tool} for the test", tool in vm.run(f"which {tool}"))
+    until("the desktop answers", lambda: (vm.run(copy("echo -n nothing") + "; sleep 0.3; " + paste) == "nothing", ""), 60) if wayland else vm.run(copy("echo -n nothing"))
 
     text("secret for Windows only")
     time.sleep(1.5)

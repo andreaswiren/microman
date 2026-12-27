@@ -1,6 +1,6 @@
 # The Debian system
 
-Debian 13 (trixie) with LXQt or KDE Plasma, made on your PC by `image/build.py` and the
+Debian 13 (trixie) with LXQt, KDE Plasma or COSMIC, made on your PC by `image/build.py` and the
 scripts in `image/debian`, from Debian's own packages. Every VM starts from this image and keeps its own changes.
 
 ## Two desktops
@@ -15,6 +15,22 @@ scripts in `image/debian`, from Debian's own packages. Every VM starts from this
 Plasma's settings for a VM are in `image/debian/plasma`: dark, no screen lock, no wallet, no
 file indexing, and the desktop follows the size of its window. What this page says about the look
 and the start menu is about LXQt.
+
+COSMIC (`cosmic.txt`, Wayland) comes from System76, because Debian does not package it. Debian's
+apt refuses the SHA-1 signature on System76's key, so `compact-control install-cosmic` checks the
+signed package list against a pinned key and each package against that list. It installs only the
+packages it knows by name. One small library comes from Ubuntu, with a pinned checksum.
+
+## The other systems
+
+| | Made by | From |
+|---|---|---|
+| Ubuntu 26.04, GNOME | `image/debian/build.sh`, `ubuntu.txt`, `image/ubuntu` | archive.ubuntu.com |
+| CachyOS, KDE Plasma or COSMIC | `image/arch/build.sh`, `cachyos.txt` | CachyOS and Arch |
+| Omarchy, Hyprland | `image/arch/build.sh`, `omarchy.txt` | pkgs.omarchy.org and its copy of Arch |
+
+Omarchy's own setup runs as its installer runs it. Its boot loader and snapshots are left out: the
+VM starts with GRUB from LVM, and Microman keeps the snapshots.
 
 ## In every VM
 

@@ -31,7 +31,7 @@ def overlay(to):
             t.addfile(i, io.BytesIO(data))
         add("etc/.default_boot_services")
         add("etc/runlevels/default/local", link="/etc/init.d/local")
-        for top, under in (("live", ""), ("alpine", "usr/share/microman/alpine/"), ("debian", "usr/share/microman/debian/"), ("files", "usr/share/microman/files/")):
+        for top, under in (("live", ""), ("alpine", "usr/share/microman/alpine/"), ("debian", "usr/share/microman/debian/"), ("wayland", "usr/share/microman/wayland/"), ("cosmic", "usr/share/microman/cosmic/"), ("ubuntu", "usr/share/microman/ubuntu/"), ("files", "usr/share/microman/files/")):
             for folder, _, files in sorted(os.walk(f"{here}/{top}")):
                 for f in sorted(files):
                     path = os.path.join(folder, f)

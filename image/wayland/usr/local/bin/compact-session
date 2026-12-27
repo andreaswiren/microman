@@ -1,0 +1,12 @@
+#!/bin/sh
+# Starts the desktop, on the screen of whoever logged in there.
+export XDG_SESSION_TYPE=wayland
+# Only matters with "3D for programs such as Blender" on (see 50-microman).
+export MESA_VK_WSI_DEBUG=sw VN_PERF=no_async_present
+if command -v start-cosmic >/dev/null; then
+  # Our clipboard program may read what is copied.
+  export COSMIC_DATA_CONTROL_ENABLED=1
+  # This is a login shell already.
+  exec start-cosmic --in-login-shell
+fi
+exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland

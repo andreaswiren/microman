@@ -36,6 +36,9 @@ MAX_FRAME = 1024 * 1024
 MAX_TEXT = 16 << 20
 MAX_IMAGE = 64 << 20
 MAX_FILES = 2 << 30
+GNOME = "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "")
+# GNOME lets nobody read its clipboard but through X11, which it keeps the same.
+WAYLAND = "WAYLAND_DISPLAY" in os.environ and not GNOME
 CACHE = os.path.expanduser("~/.cache/compact-clipboard")
 
 
@@ -117,7 +120,6 @@ class Bridge(QObject):
     def __init__(self, port):
         super().__init__()
         self.port = port
-        self.clip = QGuiApplication.clipboard()
         self.clip_enabled = True
         self.out = queue.Queue()
         self.generation = 0
@@ -128,9 +130,13 @@ class Bridge(QObject):
         self.got_files.connect(self.on_files)
         self.debounce = QTimer(self, singleShot=True, interval=150)
         self.debounce.timeout.connect(self.collect)
-        self.clip.dataChanged.connect(self.debounce.start)
+        self.listen()
         threading.Thread(target=self.reader, daemon=True).start()
         threading.Thread(target=self.writer, daemon=True).start()
+
+    def listen(self):
+        self.clip = QGuiApplication.clipboard()
+        self.clip.dataChanged.connect(self.debounce.start)
 
     # ---- Windows -> VM
 
@@ -220,6 +226,9 @@ class Bridge(QObject):
             item = ("image", bytes(buf.data()))
         else:
             return
+        self.offer(item)
+
+    def offer(self, item):
         self.generation += 1
         self.out.put((self.generation, item))
 
@@ -269,8 +278,106 @@ class Bridge(QObject):
     def on_hello(self, msg):
         self.clip_enabled = bool(msg.get("clipboard", True))
         layouts = "us,se" if msg.get("layout") == "us" else "se,us"
+        self.set_layouts(layouts)
+
+    def set_layouts(self, layouts):
+        if GNOME:
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.input-sources", "sources",
+                            "[" + ", ".join(f"('xkb', '{x}')" for x in layouts.split(",")) + "]"], check=False)
+            return
         subprocess.run(["setxkbmap", "-model", "pc105", "-layout", layouts, "-option", "",
                         "-option", "grp:alt_shift_toggle", "-option", "grp:win_space_toggle"], check=False)
+
+
+class WaylandBridge(Bridge):
+    """On Wayland only the program in front may use the clipboard, except
+    through a protocol for clipboard managers. wl-clipboard speaks that."""
+    changed = pyqtSignal()
+
+    def listen(self):
+        self.given = None
+        self.changed.connect(self.debounce.start)
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        while True:
+            seen = subprocess.Popen(["wl-paste", "--watch", "echo"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            for _ in seen.stdout:
+                self.changed.emit()
+            seen.wait()
+            time.sleep(2)
+
+    @staticmethod
+    def paste(kind, most):
+        with subprocess.Popen(["wl-paste", "--no-newline", "--type", kind], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+            data = p.stdout.read(most + 1)
+            p.kill()
+        return data
+
+    def copy(self, kind, data):
+        # It stays in the background until something else is copied.
+        self.given = data
+        subprocess.run(["wl-copy", "--type", kind], input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+    def on_text(self, text):
+        self.copy("text/plain;charset=utf-8", text.encode())
+
+    def on_image(self, png):
+        if not QImage.fromData(png, "PNG").isNull():
+            self.copy("image/png", png)
+
+    def on_files(self, paths):
+        self.copy("text/uri-list", b"".join(bytes(QUrl.fromLocalFile(p).toEncoded()) + b"\r\n" for p in paths))
+
+    def collect(self):
+        if self.clip_enabled:
+            self.generation += 1
+            threading.Thread(target=self.read_clipboard, args=(self.generation,), daemon=True).start()
+
+    def read_clipboard(self, generation):
+        out = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True)
+        kinds = out.stdout.split("\n") if out.returncode == 0 else []
+        text = next((k for k in ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain") if k in kinds), None)
+        picture = "image/png" if "image/png" in kinds else next((k for k in kinds if k.startswith("image/")), None)
+        item = None
+        if "text/uri-list" in kinds:
+            data = self.paste("text/uri-list", MAX_TEXT)
+            urls = [QUrl(line.strip()) for line in data.decode("utf-8", "replace").splitlines() if line.strip() and not line.startswith("#")]
+            paths = [u.toLocalFile() for u in urls if u.isLocalFile() and os.path.lexists(u.toLocalFile())]
+            item = ("files", paths) if paths else None
+        if not item and text:
+            data = self.paste(text, MAX_TEXT)
+            item = ("text", data) if data else None
+        elif not item and picture:
+            data = self.paste(picture, MAX_IMAGE)
+            if picture != "image/png" and data:
+                buf = QBuffer()
+                buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                data = bytes(buf.data()) if QImage.fromData(data).save(buf, "PNG") else b""
+            item = ("image", data) if data else None
+        # What came from Windows does not go back there.
+        if item and data != self.given and generation == self.generation:
+            self.out.put((generation, item))
+
+    def set_layouts(self, layouts):
+        options = "grp:alt_shift_toggle,grp:win_space_toggle"
+        if shutil.which("plasmashell"):
+            for key, value in (("Use", "true"), ("ResetOldOptions", "true"), ("Options", options), ("LayoutList", layouts), ("VariantList", ","), ("DisplayNames", ",")):
+                subprocess.run(["kwriteconfig6", "--file", "kxkbrc", "--group", "Layout", "--key", key, value], check=False)
+            subprocess.run(["dbus-send", "--session", "--type=signal", "/Layouts", "org.kde.keyboard.reloadConfig"], check=False)
+        elif shutil.which("cosmic-comp"):
+            # COSMIC sees that the file changed.
+            path = os.path.expanduser("~/.config/cosmic/com.system76.CosmicComp/v1/xkb_config")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".new", "w") as f:
+                f.write(f'(rules: "", model: "pc105", layout: "{layouts}", variant: ",", options: Some("{options}"), repeat_delay: 600, repeat_rate: 25)')
+            os.replace(path + ".new", path)
+        elif shutil.which("omarchy"):
+            path = os.path.expanduser("~/.config/omarchy/keyboard-layouts")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(f"XKBLAYOUT={layouts}\nXKBVARIANT=,\n")
+            subprocess.run(["hyprctl", "reload"], stdout=subprocess.DEVNULL, check=False)
 
 
 def only_plain(info):
@@ -309,6 +416,26 @@ def follow_display():
     """virtio-gpu announces a new preferred mode when the VM window is resized."""
     changed = threading.Event()
 
+    def plasma_size():
+        """The same for KDE Plasma on Wayland."""
+        out = subprocess.run(["kscreen-doctor", "--json"], capture_output=True, text=True).stdout
+        for o in json.loads(out)["outputs"]:
+            best = (o.get("preferredModes") or [None])[0]
+            if o.get("enabled") and best and best != o.get("currentModeId"):
+                subprocess.run(["kscreen-doctor", f"output.{o['name']}.mode.{best}"], stdout=subprocess.DEVNULL, check=False)
+
+    def cosmic_size():
+        """And for COSMIC, whose list has the preferred mode marked."""
+        name = None
+        for line in subprocess.run(["cosmic-randr", "list", "--kdl"], capture_output=True, text=True).stdout.splitlines():
+            words = line.split()
+            if words[:1] == ["output"]:
+                name = words[1].strip('"')
+            elif words[:1] == ["mode"]:
+                if "preferred=#true" in words and name and "current=#true" not in words:
+                    subprocess.run(["cosmic-randr", "mode", name, words[1], words[2]], stdout=subprocess.DEVNULL, check=False)
+                    return
+
     def right_size():
         """Asks for the preferred mode if it is not in use."""
         text = subprocess.run(["xrandr", "--query"], capture_output=True, text=True).stdout
@@ -327,7 +454,10 @@ def follow_display():
         while True:
             changed.clear()
             for _ in range(8):
-                right_size()
+                try:
+                    (int if GNOME else right_size if not WAYLAND else cosmic_size if shutil.which("cosmic-comp") else plasma_size if shutil.which("kscreen-doctor") else int)()
+                except (OSError, ValueError, KeyError) as e:
+                    print("size:", e, file=sys.stderr)
                 if changed.wait(0.25):
                     break
             else:
@@ -409,15 +539,21 @@ def round_corners():
 
 
 def main():
+    if WAYLAND:
+        # It has no window, and wl-clipboard does the rest.
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    elif GNOME:
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
     app = QGuiApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     threading.Thread(target=follow_display, daemon=True).start()
     prune_cache(keep=0)
-    folders_left()
-    window_frames()
-    threading.Thread(target=round_corners, daemon=True).start()
+    if not WAYLAND and not GNOME:
+        folders_left()
+        window_frames()
+        threading.Thread(target=round_corners, daemon=True).start()
     port = Port(PORT)
-    bridge = Bridge(port)  # noqa: F841 - keeps the threads' owner alive
+    bridge = (WaylandBridge if WAYLAND else Bridge)(port)  # noqa: F841 - keeps the threads' owner alive
     threading.Thread(target=port.write_json, args=(HELLO, {"version": 1}), daemon=True).start()
     sys.exit(app.exec())
 

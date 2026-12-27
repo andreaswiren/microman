@@ -1,0 +1,1 @@
+(rules: "", model: "pc105", layout: "se,us", variant: ",", options: Some("grp:alt_shift_toggle,grp:win_space_toggle"), repeat_delay: 600, repeat_rate: 25)

@@ -1,5 +1,16 @@
 # Changes
 
+## Next
+
+- More ready-made systems: **CachyOS** with KDE Plasma or COSMIC, **Ubuntu 26.04** with GNOME, and
+  **Omarchy**. Debian 13 can have the **COSMIC** desktop too.
+- **Windows Server 2025 and 2022** can install themselves from Microsoft's evaluation, with the
+  drivers and the guest agent. Not tried with Microsoft's files yet.
+- **USB devices** of the PC can be connected to a VM, under **Hardware**. It is off until you turn it on,
+  and needs usbipd-win, which Microman offers to install. Not tried with a real device yet.
+- The shared folder said "Key has been revoked" for some files. That is fixed.
+- A VM without a shared folder no longer lists that as a failed service.
+
 ## 0.1.1 (2026-12-27)
 
 - Debian with **KDE Plasma** as a second ready-made desktop. Choose it under **System** in New VM.

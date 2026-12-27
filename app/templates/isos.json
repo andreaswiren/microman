@@ -21,10 +21,10 @@
     "address": "", "checksum": "", "page": "https://omarchy.org" },
   { "id": "windows-11", "name": "Windows 11", "os": "windows", "about": "Download the ISO file on Microsoft's page. Needs a licence of its own",
     "address": "", "checksum": "", "page": "https://www.microsoft.com/software-download/windows11", "virtio": false },
-  { "id": "windows-server-2025", "name": "Windows Server 2025 evaluation", "os": "windows", "about": "Microsoft gives it out after you accept its terms on their page",
-    "address": "", "checksum": "", "page": "https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025", "virtio": false },
-  { "id": "windows-server-2022", "name": "Windows Server 2022 evaluation", "os": "windows", "about": "Microsoft gives it out after you accept its terms on their page",
-    "address": "", "checksum": "", "page": "https://www.microsoft.com/en-us/evalcenter/download-windows-server-2022", "virtio": false },
+  { "id": "windows-server-2025", "name": "Windows Server 2025 evaluation", "os": "windows", "about": "Free for 180 days. You accept Microsoft's licence terms",
+    "address": "https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso", "checksum": "", "page": "https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025", "terms": "https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025", "virtio": false },
+  { "id": "windows-server-2022", "name": "Windows Server 2022 evaluation", "os": "windows", "about": "Free for 180 days. You accept Microsoft's licence terms",
+    "address": "https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso", "checksum": "", "page": "https://www.microsoft.com/en-us/evalcenter/download-windows-server-2022", "terms": "https://www.microsoft.com/en-us/evalcenter/download-windows-server-2022", "virtio": false },
   { "id": "virtio-win", "name": "Drivers for Windows (virtio-win)", "os": "drivers", "about": "Fast disk, network and screen, and the guest agent",
     "address": "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-*/virtio-win-*.iso", "checksum": "", "page": "https://github.com/virtio-win/virtio-win-pkg-scripts" }
 ]

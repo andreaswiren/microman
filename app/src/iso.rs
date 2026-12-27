@@ -39,12 +39,14 @@ pub struct Source {
     pub address: String,
     pub checksum: String,
     pub page: String,
+    /// The licence terms to accept before it is downloaded.
+    pub terms: String,
     pub virtio: bool,
 }
 
 impl Default for Source {
     fn default() -> Self {
-        Source { id: String::new(), name: String::new(), about: String::new(), os: "apt".into(), address: String::new(), checksum: String::new(), page: String::new(), virtio: true }
+        Source { id: String::new(), name: String::new(), about: String::new(), os: "apt".into(), address: String::new(), checksum: String::new(), page: String::new(), terms: String::new(), virtio: true }
     }
 }
 
@@ -333,7 +335,7 @@ impl Microman {
         let button = |what: &str| Button::new(SharedString::from(format!("{what}-{id}"))).small();
         let get = (!s.address.is_empty() && (kept.is_none() || newer.is_some())).then(|| {
             let id = id.clone();
-            button("get").label("Download").icon(icon("download")).accessibility_label(format!("Download {name}")).on_click(cx.listener(move |this, _, _, cx| {
+            button("get").label(if s.terms.is_empty() { "Download" } else { "Accept and download" }).icon(icon("download")).accessibility_label(format!("Download {name}")).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.get_iso(&id, cx);
             }))
@@ -341,6 +343,13 @@ impl Microman {
         let web = (s.address.is_empty() && kept.is_none() && s.page.starts_with("https://")).then(|| {
             let page = s.page.clone();
             button("web").label("Open its page").icon(icon("external-link")).accessibility_label(format!("Open the page of {name}")).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&page);
+            })
+        });
+        let terms = (kept.is_none() && !s.address.is_empty() && s.terms.starts_with("https://")).then(|| {
+            let page = s.terms.clone();
+            button("terms").label("Read the terms").icon(icon("external-link")).accessibility_label(format!("Read the terms of {name}")).on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.open_url(&page);
             })
@@ -360,7 +369,7 @@ impl Microman {
                 cx.reveal_path(&file);
             })
         });
-        h_flex().gap_2().flex_none().children(web).children(own).children(get).children(show)
+        h_flex().gap_2().flex_none().children(web).children(terms).children(own).children(get).children(show)
     }
 
     pub fn iso_state(&self, s: &Source) -> String {

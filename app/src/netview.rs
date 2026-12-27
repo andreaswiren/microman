@@ -57,7 +57,10 @@ fn summary(vm: &Vm, on: &[&Network]) -> String {
 fn update_servers(system: &str) -> &'static [&'static str] {
     match system {
         "debian-13" => &["deb.debian.org", "security.debian.org"],
-        s if s.starts_with("ubuntu") => &["archive.ubuntu.com", "security.ubuntu.com"],
+        "cachyos" => &["mirror.cachyos.org", "cdn77.cachyos.org", "cdn-1.cachyos.org", "geo.mirror.pkgbuild.com"],
+        "omarchy" => &["pkgs.omarchy.org", "stable-mirror.omarchy.org"],
+        // Firefox and Chromium come from the snap store.
+        s if s.starts_with("ubuntu") => &["archive.ubuntu.com", "security.ubuntu.com", "api.snapcraft.io", "*.snapcraftcontent.com"],
         _ => &[],
     }
 }

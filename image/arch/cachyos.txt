@@ -1,0 +1,105 @@
+# CachyOS, without its desktop (plasma.txt, cosmic.txt). From the lists of its own installer (github.com/CachyOS/cachyos-calamares),
+# without what is for real hardware only: firmware, Wi-Fi, Bluetooth, printers, handhelds, boot screens.
+# --- base system
+base
+linux-cachyos
+mkinitcpio
+grub
+lvm2
+e2fsprogs
+zram-generator
+dosfstools
+exfatprogs
+ntfs-3g
+sudo
+less
+man-db
+man-pages
+which
+diffutils
+inetutils
+logrotate
+lsb-release
+usbutils
+nano
+micro
+vim
+# --- CachyOS's own
+cachyos-keyring
+cachyos-mirrorlist
+cachyos-v3-mirrorlist
+cachyos-v4-mirrorlist
+cachyos-rate-mirrors
+cachyos-hooks
+cachyos-settings
+cachyos-micro-settings
+cachyos-wallpapers
+cachyos-fish-config
+cachyos-kernel-manager
+cachyos-packageinstaller
+# --- tools
+base-devel
+pacman-contrib
+pkgfile
+rebuild-detector
+bash-completion
+git
+wget
+curl
+rsync
+unzip
+unrar
+ripgrep
+jq
+bind
+mtr
+btop
+duf
+ncdu
+gping
+eza
+fastfetch
+tmux
+zsh
+zsh-autosuggestions
+zsh-syntax-highlighting
+openssh
+nftables
+python
+python-pip
+python-pyqt6
+wl-clipboard
+qt6-svg
+# --- sound and video
+pipewire-pulse
+pipewire-alsa
+wireplumber
+gst-libav
+gst-plugin-pipewire
+gst-plugins-bad
+gst-plugins-ugly
+mesa
+mesa-utils
+vulkan-virtio
+xorg-xwayland
+# --- fonts
+noto-fonts
+noto-fonts-cjk
+noto-fonts-emoji
+ttf-dejavu
+ttf-liberation
+ttf-opensans
+ttf-meslo-nerd
+awesome-terminal-fonts
+cantarell-fonts
+# --- desktop, any
+xdg-user-dirs
+xdg-utils
+libnotify
+# --- applications
+firefox
+firefox-i18n-sv-se
+libreoffice-fresh
+libreoffice-fresh-sv
+hunspell
+hunspell-en_us

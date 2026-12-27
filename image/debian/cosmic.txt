@@ -1,0 +1,20 @@
+# --- COSMIC, in place of what packages.txt has under LXQt. COSMIC itself comes
+# from System76's own packages (build.sh). This is what it uses from Debian.
+polkitd
+gpgv
+xwayland
+wl-clipboard
+qt6-svg-plugins
+gvfs
+eog
+evince
+file-roller
+xdg-user-dirs
+xdg-utils
+libnotify-bin
+papirus-icon-theme
+fonts-dejavu-core
+fonts-liberation
+fonts-noto-color-emoji
+fonts-noto-core
+python3-pyqt6

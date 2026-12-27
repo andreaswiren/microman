@@ -126,6 +126,12 @@ fn check(chosen: &str) -> Result<Option<Release>> {
     read(answer.body_mut().read_json()?, env!("CARGO_PKG_VERSION"))
 }
 
+/// A file whose size and checksum are known beforehand.
+pub fn get(url: &str, size: u64, sha256: &str, to: &Path) -> Result<()> {
+    let release = Release { version: String::new(), notes: String::new(), url: url.into(), size, sha256: sha256.into() };
+    download(&release, true, to, |_| ())
+}
+
 /// Downloads the new version next to this one.
 fn download(release: &Release, safe: bool, to: &Path, mut progress: impl FnMut(u32)) -> Result<()> {
     let answer = web(safe).get(&release.url).call()?;

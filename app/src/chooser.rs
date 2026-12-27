@@ -57,6 +57,8 @@ pub struct Pick<'a> {
     pub toggle: Toggle,
     /// Only what Windows can have.
     pub windows: bool,
+    /// The ready-made system of the VM, or nothing.
+    pub system: &'a str,
     /// Whether the VM has 3D, and how to change that.
     pub three_d: Option<(bool, Turn)>,
 }
@@ -175,7 +177,7 @@ impl Microman {
 
     /// Whether an app belongs in the list, whatever its category.
     fn listed(&self, app: &Known, pick: Option<&Pick>, skip: &[String]) -> bool {
-        if skip.contains(&app.id) || pick.is_some_and(|p| p.windows && crate::guide::windows_command(&[&app.id]).is_none()) {
+        if skip.contains(&app.id) || pick.is_some_and(|p| p.windows && crate::guide::windows_command(&[&app.id]).is_none() || !p.windows && !crate::store::has_app(app, p.system)) {
             return false;
         }
         let state = pick.map_or(State::Out, |p| p.state(&app.id));

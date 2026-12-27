@@ -20,7 +20,7 @@ fn overlay(out: &std::path::Path) {
     let mut link = header(0, 0o777);
     link.set_entry_type(tar::EntryType::Symlink);
     tar.append_link(&mut link, "etc/runlevels/default/local", "/etc/init.d/local").unwrap();
-    for (top, under) in [("live", ""), ("alpine", "usr/share/microman/alpine/"), ("debian", "usr/share/microman/debian/"), ("files", "usr/share/microman/files/")] {
+    for (top, under) in [("live", ""), ("alpine", "usr/share/microman/alpine/"), ("debian", "usr/share/microman/debian/"), ("arch", "usr/share/microman/arch/"), ("wayland", "usr/share/microman/wayland/"), ("cosmic", "usr/share/microman/cosmic/"), ("ubuntu", "usr/share/microman/ubuntu/"), ("files", "usr/share/microman/files/")] {
         println!("cargo:rerun-if-changed={}", image.join(top).display());
         let mut todo = vec![image.join(top)];
         while let Some(folder) = todo.pop() {

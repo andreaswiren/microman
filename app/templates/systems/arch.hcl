@@ -29,37 +29,36 @@ system "arch" {
 
 system "cachyos" {
   name    = "CachyOS"
-  about   = "Arch with speed-tuned packages and its own kernel."
+  about   = "Always the newest programs, tuned for speed."
   family  = "pacman"
   updates = "Rolling, applied when you choose"
 
   source {
-    kind     = "iso"
-    url      = "https://mirror.cachyos.org/ISO/desktop/261123/cachyos-desktop-linux-261123.iso"
-    download = 3081
-    verify   = "signature"
+    kind = "bundled"
   }
 
   desktop "plasma" {
     name     = "KDE Plasma"
     packages = ["cachyos-kde-settings", "plasma-meta"]
   }
+
+  desktop "cosmic" {
+    name     = "COSMIC"
+    packages = ["cosmic-session"]
+  }
 }
 
 system "omarchy" {
-  name    = "Omarchy 4.6"
+  name    = "Omarchy"
   about   = "Arch with a ready-made keyboard-driven desktop."
   family  = "pacman"
   updates = "Through Omarchy's own updater"
 
   source {
-    kind     = "iso"
-    url      = "https://iso.omarchy.org/omarchy-4.6.2-x86.iso"
-    download = 6129
-    verify   = "to be confirmed"
+    kind = "bundled"
   }
 
   desktop "hyprland" {
-    name = "Omarchy"
+    name = "Hyprland"
   }
 }

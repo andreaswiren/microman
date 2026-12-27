@@ -156,6 +156,8 @@ pub struct Vm {
     pub os: String,
     /// Fast virtual hardware, which Windows needs drivers for.
     pub virtio: bool,
+    /// Whether devices of this PC can be plugged into it.
+    pub usb: bool,
     /// A second DVD, for the drivers.
     pub dvd2: String,
     /// What cloud-init is given as user-data. Empty: it is not used.
@@ -172,7 +174,7 @@ impl Vm {
     /// Installed by the user from a DVD, so nothing of ours is in it.
     /// The ready-made system on this PC that it is built on.
     pub fn image(&self) -> &str {
-        if self.system == crate::builder::DEBIAN && self.desktop == "plasma" { crate::builder::PLASMA } else { &self.system }
+        crate::builder::KINDS.iter().find(|k| k.system == self.system && k.desktop == self.desktop).map_or(&self.system, |k| k.id)
     }
 
     pub fn is_iso(&self) -> bool {
@@ -395,6 +397,7 @@ impl Default for Vm {
             search: String::new(),
             os: String::new(),
             virtio: true,
+            usb: false,
             dvd2: String::new(),
             cloud_init: String::new(),
             folder: String::new(),
@@ -527,7 +530,7 @@ impl Library {
     fn vm(&mut self, b: &Block, ctx: &Context) -> Result<()> {
         const KEYS: &[&str] = &[
             "for_each", "name", "system", "desktop", "network", "apps", "cpus", "memory", "disk", "keyboard", "clipboard",
-            "firmware", "dvd", "boot", "folder", "clone_of", "cloud_init", "dns", "search", "os", "virtio", "drivers", "secure_boot", "tpm",
+            "firmware", "dvd", "boot", "folder", "clone_of", "cloud_init", "dns", "search", "os", "virtio", "usb", "drivers", "secure_boot", "tpm",
         ];
         let each = match b.body.attributes().find(|a| a.key.as_str() == "for_each") {
             None => vec![Value::Null],
@@ -571,6 +574,7 @@ impl Library {
                 os: text(&o, "os"),
                 // Windows Setup knows only ordinary hardware.
                 virtio: flag(&o, "virtio", text(&o, "os") != "windows"),
+                usb: flag(&o, "usb", false),
                 dvd2: text(&o, "drivers"),
                 ..Vm::default()
             };
@@ -976,6 +980,7 @@ pub fn from_master(master: &Vm, vm: Vm) -> Vm {
         tpm: master.tpm,
         os: master.os.clone(),
         virtio: master.virtio,
+        usb: master.usb,
         disk: vm.disk.max(master.disk),
         clone_of: master.name.clone(),
         master: false,
@@ -1009,6 +1014,7 @@ pub fn plan(wanted: &[Vm], existing: &[Vm]) -> Vec<Step> {
         diff("DVD", have.dvd.clone(), w.dvd.clone());
         diff("driver DVD", have.dvd2.clone(), w.dvd2.clone());
         diff("fast virtual hardware", have.virtio.to_string(), w.virtio.to_string());
+        diff("USB devices", have.usb.to_string(), w.usb.to_string());
         diff("boot order", have.boot.join(", "), w.boot.join(", "));
         let user = |v: &Vm| if v.user.is_empty() { USER.to_owned() } else { v.user.clone() };
         diff("user name", user(have), user(w));

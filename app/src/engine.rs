@@ -140,11 +140,22 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, driv
         // The keyboard is the ordinary one, which works before any system runs.
         // Older systems, and ReactOS, only know the first kind of USB. Without
         // it they use the PS/2 mouse, which gets nothing from us.
-        add("-device", if plain { "piix3-usb-uhci" } else { "qemu-xhci" }.into());
+        add("-device", if plain { "piix3-usb-uhci" } else if vm.usb { "qemu-xhci,id=usb,p2=8,p3=8" } else { "qemu-xhci" }.into());
         add("-device", "usb-tablet".into());
+        if !saved.auto.is_empty() {
+            // The answers for Windows Setup, which looks for them on every disk
+            // that can be taken out.
+            let file = json!({ "driver": "vvfat", "dir": folder.join(crate::windows::DISK).to_string_lossy().replace('\\', "/"), "read-only": true });
+            add("-blockdev", json!({ "driver": "raw", "node-name": "answers", "read-only": true, "file": file }).to_string());
+            add("-device", "usb-storage,drive=answers,removable=on".into());
+        }
         add("-chardev", format!("socket,id=agent,path={}", socket("agent.sock")));
         add("-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0".into());
     } else {
+        if vm.usb && !saved.job {
+            // At the end, for the same reason as the drives.
+            add("-device", "qemu-xhci,id=usb,p2=8,p3=8,addr=1b".into());
+        }
         add("-device", "virtio-keyboard-pci".into());
         add("-device", "virtio-tablet-pci".into());
         add("-chardev", format!("socket,id=bridge,path={}", socket("bridge.sock")));
@@ -309,7 +320,7 @@ impl Peer {
         *self.0.lock().unwrap() = engine;
         self.1.notify_all();
     }
-    fn is(&self, stream: &UnixStream) -> bool {
+    pub fn is(&self, stream: &UnixStream) -> bool {
         let known = self.0.lock().unwrap();
         let (known, _) = self.1.wait_timeout_while(known, Duration::from_secs(10), |p| p.is_none()).unwrap();
         known.is_some() && crate::screen::peer(stream).ok() == *known
@@ -360,7 +371,7 @@ mod tests {
             (saved.vm.virtio, saved.vm.uefi, saved.vm.tpm) = (on(2), on(3), on(3));
             saved.vm.os = if on(4) { "windows".into() } else { String::new() };
             saved.vm.networks = vec!["limited".into()];
-            saved.share.on = true;
+            (saved.share.on, saved.vm.usb) = (true, on(2));
             let args = arguments(&saved, Path::new("C:/vm"), Path::new("C:/run"), json!({}), vec![(2, json!({}))], on(5), on(0));
             for pair in args.windows(2).filter(|p| p[0] == "-device") {
                 let device: Value = serde_json::from_str(&pair[1]).unwrap_or_default();

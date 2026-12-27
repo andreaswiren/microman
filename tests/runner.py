@@ -16,13 +16,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINE = os.environ.get("MICROMAN_ENGINE", ROOT + "/build/live-engine/runtime/x")
 
 
+# Another ready-made system than Debian: MICROMAN_IMAGE is its image, MICROMAN_SYSTEM such as cachyos/plasma.
+OTHER = dict(zip(("system", "desktop"), os.environ.get("MICROMAN_SYSTEM", "").split("/"))) if os.environ.get("MICROMAN_IMAGE") else {}
+
+
 def test_system(folder=None):
     """The loose engine and image of the build folder, without copying them."""
-    folder = folder or ROOT + ("/build/system-new" if "MICROMAN_ENGINE" in os.environ else "/build/system")
+    other = os.environ.get("MICROMAN_IMAGE")
+    folder = folder or ROOT + (f"/build/system-{OTHER['system']}" if other else "/build/system-new" if "MICROMAN_ENGINE" in os.environ else "/build/system")
     os.makedirs(folder, exist_ok=True)
     image, engine = folder + "/debian-13-test.qcow2", folder + "/engine-test"
+    wanted = other or ROOT + "/build/base.qcow2"
+    if os.path.exists(image) and other and not os.path.samefile(image, wanted):
+        os.chmod(image, 0o666)
+        os.remove(image)  # Only this name of an image that was made again since.
+        os.chmod(wanted, 0o444)
     if not os.path.exists(image):
-        os.link(ROOT + "/build/base.qcow2", image)
+        os.link(wanted, image)
     if os.path.lexists(engine) and not (os.path.exists(engine) and os.path.samefile(engine, ENGINE)):
         os.rmdir(engine)  # Only the link, to another engine.
     if not os.path.exists(engine):
@@ -58,7 +68,7 @@ class Runner:
             os.makedirs(self.folder)
             tool = system + "/engine-test/bin/qemu-img.exe"
             subprocess.run([tool, "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", os.path.abspath(system + "/debian-13-test.qcow2"), self.folder + "/disk.qcow2", "64G"], check=True)
-            vm = {"name": name, "cpus": 4, "memory": 3072, **saved.pop("vm", {})}
+            vm = {"name": name, "cpus": 4, "memory": 3072, **OTHER, **saved.pop("vm", {})}
             self.write({"synced": sorted(vm.get("apps", [])), "vm": vm, **saved})
         if key:
             subprocess.run([app, "--test-disk", self.folder + "/disk.qcow2", "encrypt", "x"], input=key + "\n", text=True, check=True)

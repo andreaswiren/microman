@@ -34,9 +34,12 @@ No system comes with it. At the first start Microman offers to download Alpine L
 
 ![A running VM with its settings](docs/screenshots/readme-vm.png)
 
-- **Debian 13 with the LXQt or KDE Plasma desktop**, with Firefox, Chromium, Chrome, LibreOffice, VS
-  Code and Claude Code, and more apps to choose from. It updates itself.
+- **Ready-made systems**, made on your PC from their makers' own packages: Debian 13 with LXQt, KDE
+  Plasma or COSMIC, Ubuntu 26.04, CachyOS with KDE Plasma or COSMIC, and Omarchy. With browsers,
+  LibreOffice, VS Code and Claude Code, and more apps to choose from.
+- **Windows Server 2025 and 2022**, which install themselves from Microsoft's evaluation.
 - **Changes while a VM runs**: more processors and memory, larger disks, drives in and out.
+- **USB devices** of the PC in a VM, as an option. It needs the separate program usbipd-win.
 - **Your own systems** from ISO files, with a guided setup, UEFI, Secure Boot and a
   virtual TPM 2.0.
 - **Isolation:** the network of a VM blocks private and local addresses over IPv4 and
@@ -67,7 +70,7 @@ No system comes with it. At the first start Microman offers to download Alpine L
 - **Windows only.** Linux is possible later and would bring deb and rpm packages.
   macOS is further away.
 - **New.** Version 0.1 has been tested on one PC. Keep backups of what matters.
-- **Not tried yet:** installing real Windows 11 or Windows Server from an ISO file, remote
+- **Not tried yet:** installing real Windows 11 or Windows Server from an ISO file, a real USB device, remote
   desktops on a real Windows server, and files over Windows file sharing.
 - Only the Limited network works. NAT, bridged and private networks can be prepared, but
   do nothing yet.
@@ -97,7 +100,7 @@ You need Rust and Python 3.12.
 | `app/` | The program (Rust, GPUI Kit), its help, templates and [brand](app/brand/README.md) |
 | `rdp/` | Remote desktops |
 | `engine/`, `glfix/`, `tpm/` | The VM engine: QEMU with changes, graphics, TPM and firmware |
-| `image/` | How Alpine and Debian are made ([docs/debian.md](docs/debian.md)) |
+| `image/` | How the ready-made systems are made ([docs/debian.md](docs/debian.md)) |
 | `pack/` | The exe, the installer and the reports |
 | `tests/` | Tests that use the real window and real VMs |
 | `docs/` | [How it is put together](docs/microman-plan.md) |

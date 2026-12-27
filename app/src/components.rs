@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::sure::sure;
-use crate::builder::{self, ALPINE, Build, DEBIAN, KINDS};
+use crate::builder::{self, ALPINE, Build, KINDS};
 use crate::look::{card, row};
 use crate::machines::size;
 use crate::template::Vm;
@@ -126,7 +126,7 @@ impl Microman {
         self.components.working.push(Work { id: kind.id, build: build.clone(), console, open: true });
         let (images, folder, kept) = (self.settings.image_folder.clone(), self.settings.iso_folder.clone(), self.kept_iso(iso::ALPINE));
         let source = self.iso_sources().into_iter().find(|s| s.id == iso::ALPINE);
-        let servers = [self.server(ALPINE), self.server(DEBIAN)];
+        let servers = [self.server(ALPINE), self.server(kind.system)];
         let b = build.clone();
         let work = cx.background_executor().spawn(async move {
             let (found, file) = match kept {
@@ -286,8 +286,8 @@ impl Microman {
             );
             let typed = field.read(cx).value().trim().to_owned();
             let wrong = if typed.is_empty() { None } else { builder::check_server(&typed).err() };
-            if k.id == builder::PLASMA {
-                continue; // from the same server as the other Debian
+            if k.id != k.system {
+                continue; // from the same server as with the other desktop
             }
             rows.push(row("link", "Package server", wrong.map(|e| e.to_string()).unwrap_or_default(), &t).child(div().w(px(320.)).child(Input::new(field).aria_label(format!("Package server of {}", k.name)))));
         }

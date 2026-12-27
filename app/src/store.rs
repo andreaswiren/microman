@@ -108,6 +108,9 @@ pub struct Saved {
     pub drives: Vec<crate::drives::Drive>,
     /// Its console shows instead of its screen.
     pub headless: bool,
+    /// How far a system is that installs itself (windows.rs).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub auto: String,
     /// Not a VM of the user: it makes a system (builder.rs).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub job: bool,
@@ -136,6 +139,7 @@ impl Default for Saved {
             created: 0,
             drives: vec![],
             headless: false,
+            auto: String::new(),
             job: false,
         }
     }
@@ -275,9 +279,44 @@ pub fn entry(app: &crate::template::App) -> Option<Value> {
 
 /// What the VM is told about each app it can have. One that only has commands
 /// is nothing for its package manager.
-pub fn entries(library: &Library) -> Vec<Value> {
-    let all = library.apps.iter().filter_map(entry);
+pub fn entries(library: &Library, system: &str) -> Vec<Value> {
+    let all = library.apps.iter().filter_map(entry).filter_map(|e| fitting(e, system));
     all.filter(|e| e["packages"].as_array().is_some_and(|p| !p.is_empty()) || unpacked(e)).collect()
+}
+
+/// The entry as this system needs it, if it can have the app.
+fn fitting(mut entry: Value, system: &str) -> Option<Value> {
+    if crate::builder::pacman(system) {
+        return from_arch(&entry);
+    }
+    if system == crate::builder::UBUNTU {
+        // What is not as in Debian there, or `false` where it does not work.
+        match entry.get("ubuntu").cloned() {
+            Some(Value::Object(other)) => entry.as_object_mut()?.extend(other),
+            Some(_) => return None,
+            None => {}
+        }
+    }
+    Some(entry)
+}
+
+/// The entry for a system with Arch's package manager, if that has the app.
+fn from_arch(entry: &Value) -> Option<Value> {
+    let packages = entry["arch"].as_array()?;
+    let mut e = json!({ "id": entry["id"], "name": entry["name"], "packages": packages });
+    if entry["builtin"] == true {
+        e["builtin"] = true.into();
+    }
+    Some(e)
+}
+
+/// Whether a VM with a ready-made system can have the app.
+pub fn has_app(app: &crate::template::App, system: &str) -> bool {
+    if system == crate::builder::UBUNTU {
+        return entry(app).is_some_and(|e| fitting(e, system).is_some());
+    }
+    // One that only has commands may do anything anywhere.
+    !crate::builder::pacman(system) || entry(app).is_some_and(|e| from_arch(&e).is_some() || e["packages"].as_array().is_none_or(|p| p.is_empty()) && !unpacked(&e))
 }
 
 /// It comes as an archive or an AppImage, not as a Debian package.
@@ -511,13 +550,21 @@ mod tests {
     #[test]
     fn every_app_has_an_entry_the_vm_understands() {
         let library = Library::builtin().unwrap();
-        let entries = entries(&library);
+        let entries = super::entries(&library, "debian-13");
         let catalog: Vec<Value> = serde_json::from_str(CATALOG).unwrap();
         for (app, entry) in library.apps.iter().zip(&entries) {
             assert!(catalog.contains(entry), "{} is not in the catalog", app.id);
         }
         // And the other way: nothing of the catalog is left out.
         assert_eq!(entries.len(), catalog.len());
+        // CachyOS gets the names that its own package manager knows.
+        let arch = super::entries(&library, "cachyos");
+        assert!(arch.len() > 15 && arch.len() < catalog.len() && arch.iter().all(|e| !e["packages"].as_array().unwrap().is_empty() && e.get("repo").is_none()));
+        assert!(has_app(library.app("firefox").unwrap(), "cachyos") && !has_app(library.app("forticlient").unwrap(), "cachyos"));
+        // Ubuntu has most of Debian's, some under other names.
+        let ubuntu = super::entries(&library, crate::builder::UBUNTU);
+        assert!(ubuntu.iter().any(|e| e["id"] == "firefox" && e["packages"][0] == "firefox"));
+        assert!(!has_app(library.app("android-apps").unwrap(), crate::builder::UBUNTU) && has_app(library.app("forticlient").unwrap(), crate::builder::UBUNTU));
         let mut saved = Saved { entries, ..Saved::default() };
         saved.vm.apps = vec!["chrome".into(), "rust".into()];
         let request = sync(&saved).unwrap();

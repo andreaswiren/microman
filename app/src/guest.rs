@@ -140,7 +140,8 @@ impl Guest {
     pub fn refresh(&self, system: &str) -> Result<bool> {
         let alpine = system == crate::builder::ALPINE;
         let mut scripts = vec![String::new()];
-        let files = if alpine { &ALPINE_FILES[..] } else { &FILES[..] };
+        let arch = |path: &str| ARCH_FILES.contains(&path);
+        let files: Vec<_> = if alpine { ALPINE_FILES.to_vec() } else { FILES.iter().copied().filter(|f| !crate::builder::pacman(system) || arch(f.0)).collect() };
         for (path, mode, text) in files {
             let text = text.replace("\r\n", "\n");
             let sum = format!("{:x}", Sha256::digest(&text));
@@ -173,7 +174,7 @@ impl Guest {
         if text.contains("compact-agent") {
             // It is started with the desktop. This one follows the newer file.
             let agent = "/usr/local/bin/compact-agent";
-            self.run(false, &format!("pkill -u 1000 -f {agent} && sleep 0.5; [ -S /tmp/.X11-unix/X0 ] && setsid -f {agent} >/dev/null 2>&1 </dev/null; true"))?;
+            self.run(false, &format!("pkill -u 1000 -f {agent} && sleep 0.5; ls /tmp/.X11-unix/X0 /run/user/1000/wayland-? 2>/dev/null | grep -q . && setsid -f {agent} >/dev/null 2>&1 </dev/null; true"))?;
         }
         if text.contains("-control") {
             // It carries this request, so it is started again after the answer.
@@ -196,6 +197,9 @@ const ALPINE_FILES: [(&str, &str, &str); 3] = [
     ("/usr/local/sbin/compact-control", "755", include_str!("../../image/files/usr/local/sbin/compact-control")),
     ("/usr/local/sbin/microman-control", "755", include_str!("../../image/alpine/files/usr/local/sbin/microman-control")),
 ];
+
+/// Those of `FILES` that a system with Arch's package manager has.
+const ARCH_FILES: [&str; 5] = ["/etc/systemd/system.conf.d/compact.conf", "/etc/sysctl.d/60-ping.conf", "/usr/local/bin/compact-agent", "/usr/local/bin/compact-files", "/usr/local/sbin/compact-control"];
 
 /// Our own programs in the VM.
 const FILES: [(&str, &str, &str); 18] = [

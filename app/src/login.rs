@@ -88,6 +88,11 @@ impl Form {
         (self.of, self.ask, self.error) = (Some(of.to_owned()), vm.ask, String::new());
     }
 
+    /// Why Windows Server would not take this password for its administrator.
+    pub fn windows_problem(&self, cx: &App) -> Option<&'static str> {
+        crate::windows::password_problem(&self.fields[1].read(cx).value())
+    }
+
     /// The addresses in the fields.
     fn shown(&self, cx: &App) -> Address {
         let [ip, gateway, ip6, gateway6] = [3, 4, 5, 6].map(|n| self.fields[n].read(cx).value().trim().to_owned());
@@ -303,15 +308,21 @@ impl Microman {
             row("user-round", "User name in the VM", "What you log in with, not the VM's name || What you log in to the system in the VM with. Small letters, digits, - and _. Files and settings stay when you change it", &t).child(field(user, "User name in the VM")),
             row("key-round", "Password", state, &t).child(hidden(password, "Password in the VM")),
         ];
+        if new && self.draft_auto {
+            login.truncate(1);
+            login.push(row("key-round", "Password of Administrator", "At least 8 characters || At least 8 characters, of three kinds: small letters, large letters, digits and others. It is kept encrypted, and only until Windows is installed.", &t).child(hidden(password, "Password in the VM")));
+        }
         if again_shown {
             login.push(row("key-round", "Password again", "", &t).child(hidden(again, "Password in the VM again")));
         }
+        if !(new && self.draft_auto) {
         login.push(row("lock", "Ask for the password", "When the VM starts, and for sudo", &t).child(Switch::new("ask-password").accessibility_label("Ask for the password").checked(form.ask).on_click(cx.listener(
             move |this, on: &bool, _, cx| {
                 this.login_form(new).ask = *on;
                 cx.notify();
             },
         ))));
+        }
         let adapter = form.adapter;
         let chips = (0..vm.networks.len()).map(|n| {
             option(&format!("Adapter {}", n + 1), &t, n == adapter).on_click(cx.listener(move |this, _, window, cx| {
@@ -357,9 +368,9 @@ impl Microman {
         let wrong = form.typed(has, vm, cx).err().or(Some(form.error.clone()).filter(|e| !e.is_empty()));
         v_flex()
             .gap_6()
-            .when(!vm.is_iso(), |d| d.child(card("Login", &t, login)))
+            .when(!vm.is_iso() || new && self.draft_auto, |d| d.child(card("Login", &t, login)))
             .child(card("Addresses", &t, address))
-            .when(vm.is_iso(), |d| d.child(note("The installer gets these over DHCP || The system you install gets these by itself, over DHCP. Leave its network settings on automatic. You choose its login in its installer.".into(), &t)))
+            .when(vm.is_iso(), |d| d.child(note("The installer gets these over DHCP || The system you install gets these by itself, over DHCP. Leave its network settings on automatic. A login is chosen in its installer.".into(), &t)))
             .child(card("Names", &t, names))
             .when(!vm.is_iso(), |d| d.child(card("cloud-init", &t, vec![cloud])))
             .children(wrong.clone().map(|e| h_flex().gap_2().text_sm().text_color(t.danger).child(icon("circle-x").size_4()).child(e)))

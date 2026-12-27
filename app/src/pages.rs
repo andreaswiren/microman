@@ -22,8 +22,9 @@ use crate::theme::{CUSTOM, Pair, THEMES, is_dark, palette};
 use crate::tray::{self, Startup};
 use crate::{Microman, Page, brand, termtheme, header, icon, note, option, table};
 
-const HELP: [(&str, &str); 15] = [
+const HELP: [(&str, &str); 16] = [
     ("Getting started", include_str!("../help/start.md")),
+    ("Ready-made systems", include_str!("../help/systems.md")),
     ("Install from an ISO file", include_str!("../help/iso.md")),
     ("Login, address and cloud-init", include_str!("../help/login.md")),
     ("Networks", include_str!("../help/networks.md")),
@@ -176,7 +177,7 @@ impl Microman {
         let vm = name.clone();
         let turn = std::rc::Rc::new(move |this: &mut Self, on: bool, cx: &mut Context<Self>| this.adjust(&vm, cx, |s| s.set_3d(on)));
         let three_d = Some((m.saved.has_3d(), turn as _));
-        let list = self.app_list("vm-apps", Some(Pick { chosen, had: &m.vm.apps, toggle, windows: false, three_d }), &[], 350., cx);
+        let list = self.app_list("vm-apps", Some(Pick { chosen, had: &m.vm.apps, toggle, windows: false, system: &m.vm.system, three_d }), &[], 350., cx);
         let waiting = m.saved.synced.is_none() || !m.saved.first.is_empty();
         v_flex()
             .gap_4()

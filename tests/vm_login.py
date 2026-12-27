@@ -4,6 +4,10 @@ from ctypes import wintypes
 import runner
 from runner import *
 
+PANEL = {"plasma": "plasmashell", "cosmic": "cosmic-panel", "gnome": "gnome-shell", "hyprland": "Hyprland"}[OTHER["desktop"]] if OTHER else "lxqt-panel"
+# What asks for the password. Ubuntu and Omarchy have one of their own, which always runs.
+GREETER = {"gnome": "gdm3", "hyprland": "greetd"}.get(OTHER.get("desktop"), "lightdm")
+
 
 def protect(text):
     class Blob(ctypes.Structure):
@@ -60,18 +64,20 @@ def first():
         check("the password is not kept", vm.saved()["secret"] == "" and secret not in open(vm.folder + "/logs/vm.log", encoding="utf8", errors="replace").read())
         vm.run("sudo -n true")
         check("sudo asks", vm.code != 0)
-        check("sudo takes the password", vm.run(f"echo '{secret}' | sudo -k -S -p '' id -u") == "0")
+        took = vm.run(f"echo '{secret}' | sudo -k -S -p '' id -u")
+        check("sudo takes the password", took.split()[-1:] == ["0"], took)  # The first time it may give advice too.
         vm.run("echo wrong | sudo -k -S -p '' id -u")
         check("and not another", vm.code != 0)
         check("its address", "10.0.5.20/24" in vm.run("ip -4 -o addr show nat0") and "via 10.0.5.1" in vm.run("ip route"), vm.run("cat /etc/resolv.conf"))
         check("reaches the internet", vm.run("curl -sS -o /dev/null -w '%{http_code}' https://deb.debian.org/") == "200")
         vm.run("curl -sS -m 5 http://192.168.1.1/ || curl -sS -m 5 http://10.0.0.1/")
         check("does not reach local networks", vm.code != 0)
-        check("cloud-init", vm.run("cat /etc/made-by-cloud-init; echo; cat /etc/ran /etc/user-then; command -v tree").split() == ["hello", "x", "anna", "/usr/bin/tree"], vm.saved()["given"]["problems"])
+        made = vm.run("cat /etc/made-by-cloud-init; echo; cat /etc/ran /etc/user-then; command -v tree")
+        check("cloud-init", made.split() == ["hello", "x", "anna", made.split()[-1]] and made.endswith("bin/tree"), (made, vm.saved()["given"]["problems"]))
         vm.ask("exec", cmd="systemctl reboot", root=True)
         vm.until("starting"), vm.until("running")
         time.sleep(6)
-        check("asks at the start", vm.run("systemctl is-active lightdm") == "active" and vm.run("pgrep -u 1000 -c lxqt-panel") == "0")
+        check("asks at the start", vm.run("systemctl is-active " + GREETER) == "active" and vm.run(f"pgrep -u 1000 -c {PANEL}") == "0")
         check("runs cloud-init once", vm.run("cat /etc/ran") == "x")
         s = vm.saved()
         s["given"].update(unsure=True, user="", ask=False)
@@ -94,14 +100,17 @@ def later():
         change(vm, user="bob", ask=False)
         check("a new name, while it runs", settled(vm) and vm.run("id -un; cat ~/kept /home/lxqt/kept").split() == ["bob", "mine", "mine"], vm.status.get("error"))
         end = time.time() + 40
-        while vm.run("pgrep -u bob -c lxqt-panel") == "0" and time.time() < end:
+        while vm.run(f"pgrep -u bob -c {PANEL}") == "0" and time.time() < end:
             time.sleep(1)
-        check("the desktop opens by itself", vm.run("pgrep -u bob -c lxqt-panel") != "0" and vm.run("systemctl is-active lightdm") != "active", vm.run("ps -u 1000 -o args | head -20"))
+        check("the desktop opens by itself", vm.run(f"pgrep -u bob -c {PANEL}") != "0" and (GREETER != "lightdm" or vm.run("systemctl is-active lightdm") != "active"), vm.run("ps -u 1000 -o args | head -20; systemctl status greetd gdm3 --no-pager 2>&1 | tail -25"))
         check("sudo does not ask", vm.run("sudo -n id -u") == "0")
-        check("the clipboard agent runs", vm.run("pgrep -u bob -fc 'python3 /usr/local/bin/compact-agent'") == "1")
+        end = time.time() + 30
+        while vm.run("pgrep -u bob -fc 'python3 /usr/local/bin/compact-agent'") != "1" and time.time() < end:
+            time.sleep(1)
+        check("the clipboard agent runs", vm.run("pgrep -u bob -fc 'python3 /usr/local/bin/compact-agent'") == "1", vm.run("tail -5 ~/.session.log"))
         change(vm, cloud_init="#cloud-config\npackages: 7\n")
         settled(vm, 60)
-        check("wrong user-data is said", "cloud-init does not accept" in vm.status.get("error", ""), vm.status.get("error"))
+        check("wrong user-data is said", "cloud-init does not accept" in vm.status.get("error", ""), (vm.status.get("error"), vm.log("apps")[-1500:] if OTHER else ""))
         change(vm, cloud_init="", user="root")
         settled(vm, 30)
         check("a name in use is refused", "already uses" in vm.status.get("error", "") and vm.run("id -un") == "bob", vm.status.get("error"))

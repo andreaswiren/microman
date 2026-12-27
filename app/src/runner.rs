@@ -11,7 +11,7 @@ use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -72,6 +72,8 @@ pub struct Status {
     pub agent: String,
     /// The VM wants to be started again after an update.
     pub restart: bool,
+    /// Where the USB devices it has are plugged in.
+    pub usb: Vec<String>,
     pub stats: Stats,
 }
 
@@ -107,6 +109,9 @@ struct Runner {
     /// What is in the two DVD drives.
     dvds: Mutex<[String; 2]>,
     watchers: Mutex<Vec<(u64, Sender<Value>)>>,
+    /// USB devices in the VM, and the connections to them.
+    usb: Mutex<Vec<(String, std::net::TcpStream)>>,
+    plugged: AtomicU64,
     log: Arc<Log>,
     over: AtomicBool,
 }
@@ -250,6 +255,8 @@ pub fn run(folder: &Path) -> Result<()> {
         tpm: Mutex::default(),
         dvds: Mutex::default(),
         watchers: Mutex::default(),
+        usb: Mutex::default(),
+        plugged: AtomicU64::default(),
         over: AtomicBool::new(false),
         system: (system, start.images),
         folder,
@@ -413,6 +420,11 @@ impl Runner {
             }
             *self.dvds.lock().unwrap() = dvds;
         }
+        if saved.auto.is_empty() {
+            crate::windows::clear(&self.folder);
+        } else {
+            crate::windows::prepare(&self.folder, &saved)?;
+        }
         for old in ["engine.sock", "screen.sock", "serial.sock"] {
             let _ = fs::remove_file(self.run.join(old));
         }
@@ -486,6 +498,10 @@ impl Runner {
         if saved.vm.is_iso() {
             // Nobody in there tells us when it is up.
             self.set(|s| s.state = State::Running);
+            if saved.auto == crate::windows::BEGIN {
+                let r = self.clone();
+                std::thread::spawn(move || r.press_a_key());
+            }
             std::thread::spawn(move || r.follow_agent(&guest));
         } else {
             std::thread::spawn(move || r.when_ready(&guest));
@@ -498,6 +514,9 @@ impl Runner {
             (live.ending, std::mem::take(&mut live.again))
         };
         let again = again || end.reset.load(Relaxed);
+        if again && saved.auto == crate::windows::BEGIN {
+            Saved::change(&self.folder, |s| s.auto = crate::windows::GOES_ON.into())?;
+        }
         // Its last words may still be on their way.
         std::thread::sleep(Duration::from_millis(100));
         self.log.say(&format!("the engine ended ({code}), start again: {again}"));
@@ -505,11 +524,52 @@ impl Runner {
         Ok(again)
     }
 
+    /// The DVD of Windows starts only when a key is pressed.
+    fn press_a_key(&self) {
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(500));
+            let Ok(engine) = self.engine() else { return };
+            let _ = engine.ask("send-key", json!({ "keys": [{ "type": "qcode", "data": "ret" }] }));
+        }
+    }
+
+    /// Windows has installed itself, with the drivers: from now on it has the
+    /// fast hardware, and the answers are gone.
+    fn windows_ready(&self) -> Result<bool> {
+        let (said, code) = self.agent.run(true, crate::windows::IS_READY, Duration::from_secs(30))?;
+        if code != 0 {
+            return Ok(false);
+        }
+        // 3010: they want a restart.
+        let drivers = matches!(said.trim(), "0" | "3010");
+        self.log.say(&format!("Windows is installed, drivers: {}", said.trim()));
+        Saved::change(&self.folder, |s| {
+            (s.auto, s.secret) = (String::new(), String::new());
+            s.vm.virtio |= drivers;
+            s.vm.dvd.clear();
+            if drivers {
+                s.vm.dvd2.clear();
+            }
+        })?;
+        self.tell(json!({ "saved": true }));
+        self.live.lock().unwrap().again = true;
+        let _ = self.agent.run(true, "Restart-Computer -Force", Duration::from_secs(20));
+        Ok(true)
+    }
+
     /// As long as this engine runs.
     fn follow_agent(&self, guest: &Arc<Guest>) {
         while !self.over.load(Relaxed) && Arc::ptr_eq(guest, &self.live.lock().unwrap().guest) {
             let system = self.agent.system().unwrap_or_default();
-            self.set(|s| s.agent = system);
+            let auto = Saved::load(&self.folder).is_ok_and(|s| !s.auto.is_empty());
+            let known = !system.is_empty();
+            self.set(|s| {
+                s.agent = system;
+                s.task = if auto { "Installing Windows".into() } else { String::new() };
+            });
+            if auto && known && let Err(e) = self.windows_ready() {
+                self.log.say(&format!("asking Windows how far it is: {e:#}"));
+            }
             std::thread::sleep(Duration::from_secs(5));
         }
     }
@@ -604,6 +664,64 @@ impl Runner {
             self.inside("Making the disk larger", &crate::drives::fill(number))?;
         }
         Ok(())
+    }
+
+    /// A USB device of this PC, from usbipd-win to the engine.
+    fn plug(self: &Arc<Self>, bus: &str, name: &str) -> Result<()> {
+        let plugged = bus;
+        let saved = Saved::load(&self.folder)?;
+        ensure!(saved.vm.usb, "USB devices are off for this VM");
+        let engine = self.engine()?;
+        ensure!(engine.ask("qom-get", json!({ "path": "/machine/peripheral/usb", "property": "realized" })).is_ok(), "USB devices were turned on while the VM ran. Start it again first");
+        {
+            let has = self.usb.lock().unwrap();
+            ensure!(has.iter().all(|(b, _)| b != bus), "it is in this VM already");
+            ensure!(has.len() < crate::usb::MOST, "a VM can have {} USB devices", crate::usb::MOST);
+        }
+        let (remote, speed) = crate::usb::import(bus)?;
+        let n = self.plugged.fetch_add(1, Relaxed);
+        let (line, id, path) = (format!("usbline{n}"), format!("usb{n}"), self.run.join(format!("usb{n}.sock")));
+        let listener = engine::listen(&path)?;
+        let backend = json!({ "type": "socket", "data": { "addr": { "type": "unix", "data": { "path": path.to_string_lossy() } }, "server": false } });
+        engine.ask("chardev-add", json!({ "id": line, "backend": backend }))?;
+        let _ = fs::remove_file(&path);
+        // The engine has connected by now, so this does not wait.
+        let (stream, _) = listener.accept()?;
+        ensure!(self.peer.is(&stream), "another program came in between");
+        self.usb.lock().unwrap().push((bus.into(), remote.try_clone()?));
+        self.set(|s| s.usb.push(bus.into()));
+        self.log.say(&format!("USB device in: {bus} {name}"));
+        let (r, bus, name) = (self.clone(), bus.to_owned(), name.to_owned());
+        let (away, gone) = (line.clone(), id.clone());
+        let e = engine.clone();
+        std::thread::spawn(move || {
+            crate::usb::carry(&remote, &stream);
+            // Unplugged, disconnected, or the VM ended.
+            let _ = e.ask("device_del", json!({ "id": gone }));
+            let end = Instant::now() + Duration::from_secs(10);
+            while e.ask("chardev-remove", json!({ "id": away })).is_err() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            r.usb.lock().unwrap().retain(|(b, _)| *b != bus);
+            r.set(|s| s.usb.retain(|b| *b != bus));
+            r.log.say(&format!("USB device out: {bus} {name}"));
+        });
+        if let Err(e) = engine.ask("device_add", json!({ "driver": "usb-far", "id": id, "bus": "usb.0", "chardev": line, "speed": speed })) {
+            let _ = self.unplug(plugged);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn unplug(&self, bus: &str) -> Result<()> {
+        // What was written to a disk may still wait in the VM.
+        let guest = self.live.lock().unwrap().guest.clone();
+        if self.live.lock().unwrap().status.usb.iter().any(|b| b == bus) && guest.ready() {
+            let _ = guest.run(true, "timeout 20 sync");
+        }
+        let has = self.usb.lock().unwrap();
+        let (_, line) = has.iter().find(|(b, _)| b == bus).context("it is not in this VM")?;
+        line.shutdown(std::net::Shutdown::Both).context("it could not be taken out")
     }
 
     fn inside(&self, task: &str, run: &str) -> Result<()> {
@@ -907,7 +1025,7 @@ impl Runner {
         self.watchers.lock().unwrap().retain(|(id, _)| *id != me);
     }
 
-    fn answer(&self, m: &Value, out: &mut dyn FnMut(&str)) -> Result<Value> {
+    fn answer(self: &Arc<Self>, m: &Value, out: &mut dyn FnMut(&str)) -> Result<Value> {
         match m["op"].as_str().unwrap_or_default() {
             "shutdown" => self.shut_down(false)?,
             "reboot" => self.shut_down(true)?,
@@ -938,6 +1056,8 @@ impl Runner {
             }
             "grow" => self.grow(m["drive"].as_u64().unwrap_or(0) as u32, m["mb"].as_u64().unwrap_or(0))?,
             "add-drive" => self.add_drive(m["mb"].as_u64().unwrap_or(0))?,
+            "usb" => self.plug(m["bus"].as_str().unwrap_or_default(), m["name"].as_str().unwrap_or("the device"))?,
+            "usb-away" => self.unplug(m["bus"].as_str().unwrap_or_default())?,
             "remove-drive" => self.remove_drive(m["drive"].as_u64().unwrap_or(0) as u32)?,
             "exec" if Saved::load(&self.folder)?.vm.is_iso() => {
                 let windows = Saved::load(&self.folder)?.vm.os == "windows";

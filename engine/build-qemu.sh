@@ -1,7 +1,7 @@
 # Builds the graphics library and the engine: build-qemu.sh SOURCE_FOLDER
 #
 # Only what Microman uses is built in: no window of its own, no VNC, no USB from
-# the PC, no network that reaches the PC's own network. Vulkan (venus) is built in, but
+# the PC but what Microman hands to it (usb-far), no network that reaches the PC's own network. Vulkan (venus) is built in, but
 # a VM only gets it with "3D for programs such as Blender" on.
 set -e
 cd "$(cygpath -u "$(cd "$1" && pwd -W)")"; export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1777269494

@@ -31,6 +31,16 @@ fn new_code() -> String {
 
 /// Asks, and runs `run` once the code is typed. `yes` is the button's label.
 pub fn sure(app: Entity<Microman>, title: String, text: impl Into<String>, yes: &'static str, window: &mut Window, cx: &mut App, run: impl FnOnce(&mut Microman, &mut Window, &mut Context<Microman>) + 'static) {
+    question(app, title, text, yes, new_code(), window, cx, run);
+}
+
+/// The same for what removes nothing, without a code.
+pub fn ask_first(app: Entity<Microman>, title: String, text: impl Into<String>, yes: &'static str, window: &mut Window, cx: &mut App, run: impl FnOnce(&mut Microman, &mut Window, &mut Context<Microman>) + 'static) {
+    question(app, title, text, yes, String::new(), window, cx, run);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn question(app: Entity<Microman>, title: String, text: impl Into<String>, yes: &'static str, code: String, window: &mut Window, cx: &mut App, run: impl FnOnce(&mut Microman, &mut Window, &mut Context<Microman>) + 'static) {
     let (text, run) = (text.into(), Box::new(run));
     // The menu or button that asked is still being drawn.
     window.defer(cx, move |window, cx| {
@@ -43,11 +53,13 @@ pub fn sure(app: Entity<Microman>, title: String, text: impl Into<String>, yes: 
                 }
                 cx.notify();
             });
-            Sure { app, text, yes, code: new_code(), field, run: Some(run), _typed }
+            Sure { app, text, yes, code, field, run: Some(run), _typed }
         });
         let shown = form.clone();
         window.open_dialog(cx, move |dialog, _, _| dialog.title(title.clone()).w(px(420.)).on_ok(|_, _, _| false).child(shown.clone()));
-        form.read(cx).field.clone().update(cx, |f, cx| f.focus(window, cx));
+        if !form.read(cx).code.is_empty() {
+            form.read(cx).field.clone().update(cx, |f, cx| f.focus(window, cx));
+        }
     });
 }
 
@@ -70,24 +82,25 @@ impl Sure {
 impl Render for Sure {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (muted, mono) = (cx.theme().muted_foreground, cx.theme().mono_font_family.clone());
+        let (coded, yes) = (!self.code.is_empty(), Button::new("sure-yes").label(self.yes).accessibility_label(format!("Confirm {}", self.yes)).disabled(!self.right(cx)));
         v_flex()
             .gap_4()
             .text_sm()
             .child(div().text_color(muted).child(self.text.clone()))
-            .child(
+            .children(coded.then(|| {
                 h_flex()
                     .gap_3()
                     .child("Type")
                     .child(div().font_family(mono).text_xl().font_weight(FontWeight::SEMIBOLD).child(self.code.clone()))
                     .child("to confirm")
-                    .child(div().w(px(110.)).child(Input::new(&self.field).aria_label("Confirmation code"))),
-            )
+                    .child(div().w(px(110.)).child(Input::new(&self.field).aria_label("Confirmation code")))
+            }))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("sure-no").label("Cancel").accessibility_label("Keep it").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("sure-yes").label(self.yes).accessibility_label(format!("Confirm {}", self.yes)).danger().disabled(!self.right(cx)).on_click(cx.listener(|this, _, window, cx| this.done(window, cx)))),
+                    .child(Button::new("sure-no").label("Cancel").accessibility_label(if coded { "Keep it" } else { "Cancel" }).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child((if coded { yes.danger() } else { yes.primary() }).on_click(cx.listener(|this, _, window, cx| this.done(window, cx)))),
             )
     }
 }

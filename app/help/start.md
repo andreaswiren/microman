@@ -4,7 +4,7 @@
 2. Pick a system or a master, then a name, folder, network and the apps you want.
 3. Click **Create VM**, then **Start**.
 
-The first time you choose Debian 13, {app} makes it on this PC from Debian's own packages. It needs the internet, about 80 MB of Alpine Linux as a tool, and some minutes. After that, new Debian VMs are ready at once. Install other systems yourself: see **Install from an ISO file**.
+The first time you choose Debian 13, {app} makes it on this PC from Debian's own packages. It needs the internet, about 80 MB of Alpine Linux as a tool, and some minutes. After that, new Debian VMs are ready at once. Ubuntu, CachyOS, Omarchy and Windows Server are there too: see **Ready-made systems**. Install any other system yourself: see **Install from an ISO file**.
 
 While a system is made, **Show output** shows what happens, with the step, the percentage and the time left. A VM that starts shows its console until its desktop is there.
 
@@ -33,7 +33,7 @@ Open a VM and choose **Performance** for graphs of its processors, memory, disk 
 1. Choose **Hardware** on the VM's page.
 2. Pick the number of processors. Type the exact memory and disk size, choose MB, GB or TB, and press Enter or **Save**.
 
-- A ready-made Debian or Alpine gets it while it runs. Only less memory waits for its next start. VMs you installed from an ISO file must be shut down for that.
+- A ready-made Linux gets it while it runs. Only less memory waits for its next start. VMs you installed from an ISO file must be shut down for that.
 - Memory is added to a running VM in steps of 128 MB. The rest comes at its next start.
 - Leave some memory for Windows. {app} warns you when the running VMs take too much.
 - 1 GB is 1024 MB. You can type decimals, such as 1.5 TB.
@@ -58,11 +58,26 @@ Open **Hardware**, type a size next to **Another hard drive** and click **Add**.
 - The cross removes a drive with everything on it. While a program in the VM uses the drive, it stays.
 - Up to 8 drives. A VM with the virtual hardware for older systems takes fewer, and only while it is shut down.
 
+## Use a USB device in a VM
+
+Windows only lets go of a USB device for a signed driver. That comes with **usbipd-win**, a free program of its own. {app} needs it only for this.
+
+1. Shut down the VM. Turn on **USB devices** under **Hardware**.
+2. Click **Install** next to **usbipd-win**, if it is there, and answer Yes to Windows' question.
+3. Start the VM, plug in the device and click **Connect**. The first time, Windows asks once more.
+4. Eject it in the VM before you click **Disconnect** or pull it out.
+
+- While it is connected, Windows cannot use it. Do not connect the keyboard or mouse you work with.
+- Its driver is signed by Microsoft and works with Secure Boot. Some anti-cheat programs may still object. Remove usbipd-win in Windows' settings if one does.
+- usbipd-win opens a port to the PCs near you. {app} closes it when it installs the program. If you installed it yourself, turn off the firewall rule **usbipd**.
+- The virtual hardware has to be **Fast (virtio)**. Up to 6 devices.
+- Disks, mice and microphones have been tried with made-up devices, not real ones yet.
+
 ## Make a disk larger
 
 Type the new size next to **Disk** under **Hardware** and click **Save**. The VM may be running.
 
-- A ready-made Debian or Alpine uses the new space at once, or at its next start.
+- A ready-made Linux uses the new space at once, or at its next start.
 - In other systems you enlarge the partition yourself, in Windows with **Disk Management**.
 
 ## Where things are kept

@@ -2509,7 +2509,7 @@ index 00000000..1a19a2ac
 +    return set_times_win32(file, times);
 +}
 diff --git a/hw/9pfs/9p-util.h b/hw/9pfs/9p-util.h
-index 8dfa803d..9a175184 100644
+index 8dfa803d..a0a884c7 100644
 --- a/hw/9pfs/9p-util.h
 +++ b/hw/9pfs/9p-util.h
 @@ -15,6 +15,11 @@
@@ -2524,7 +2524,7 @@ index 8dfa803d..9a175184 100644
  #ifdef O_PATH
  #define O_PATH_9P_UTIL O_PATH
  #else
-@@ -62,36 +67,44 @@ static inline uint64_t makedev_dotl(uint32_t dev_major, uint32_t dev_minor)
+@@ -62,36 +67,50 @@ static inline uint64_t makedev_dotl(uint32_t dev_major, uint32_t dev_minor)
   */
  static inline uint64_t host_dev_to_dotl_dev(dev_t dev)
  {
@@ -2581,11 +2581,17 @@ index 8dfa803d..9a175184 100644
 +    case ENOLCK:        return L_ENOLCK;
 +    case ENOSYS:        return L_ENOSYS;
 +    case EILSEQ:        return L_EILSEQ;
++    case ENODATA:       return L_ENODATA;
++    case ENOTSUP:       return L_EOPNOTSUPP;
++    case EOPNOTSUPP:    return L_EOPNOTSUPP;
++    case EOVERFLOW:     return L_EOVERFLOW;
++    /* closing a file asks Winsock about it, which may leave this behind */
++    case ENOTSOCK:      return L_EIO;
 +#endif
      }
  #else
  #error Missing errno translation to Linux for this host system
-@@ -99,12 +112,31 @@ static inline int errno_to_dotl(int err) {
+@@ -99,12 +118,31 @@ static inline int errno_to_dotl(int err) {
      return err;
  }
  
@@ -2618,7 +2624,7 @@ index 8dfa803d..9a175184 100644
  #define qemu_openat     openat
  #define qemu_fstat      fstat
  #define qemu_fstatat    fstatat
-@@ -114,6 +146,43 @@ static inline int errno_to_dotl(int err) {
+@@ -114,6 +152,43 @@ static inline int errno_to_dotl(int err) {
  #define qemu_unlinkat   unlinkat
  #define qemu_futimens   futimens
  
@@ -2662,7 +2668,7 @@ index 8dfa803d..9a175184 100644
  static inline void close_preserve_errno(int fd)
  {
      int serrno = errno;
-@@ -153,6 +222,7 @@ static inline int close_if_special_file(int fd)
+@@ -153,6 +228,7 @@ static inline int close_if_special_file(int fd)
      return 0;
  }
  
@@ -2670,7 +2676,7 @@ index 8dfa803d..9a175184 100644
  static inline int openat_dir(int dirfd, const char *name)
  {
      return qemu_openat(dirfd, name,
-@@ -210,6 +280,7 @@ again:
+@@ -210,6 +286,7 @@ again:
      }
      return fd;
  }
@@ -2678,7 +2684,7 @@ index 8dfa803d..9a175184 100644
  
  #ifdef CONFIG_FREEBSD
  ssize_t fgetxattr(int dirfd, const char *name, void *value, size_t size);
-@@ -229,12 +300,17 @@ ssize_t fremovexattrat_nofollow(int dirfd, const char *filename,
+@@ -229,12 +306,17 @@ ssize_t fremovexattrat_nofollow(int dirfd, const char *filename,
   * so ensure it is manually injected earlier and call here when
   * needed.
   */
@@ -2699,7 +2705,7 @@ index 8dfa803d..9a175184 100644
  #endif
  }
  
-@@ -268,6 +344,30 @@ static inline struct dirent *qemu_dirent_dup(struct dirent *dent)
+@@ -268,6 +350,30 @@ static inline struct dirent *qemu_dirent_dup(struct dirent *dent)
      return g_memdup(dent, sz);
  }
  
@@ -2731,7 +2737,7 @@ index 8dfa803d..9a175184 100644
   * As long as mknodat is not available on macOS, this workaround
   * using pthread_fchdir_np is needed. qemu_mknodat is defined in
 diff --git a/hw/9pfs/9p.c b/hw/9pfs/9p.c
-index 730d1279..fd12d680 100644
+index 730d1279..a89f541c 100644
 --- a/hw/9pfs/9p.c
 +++ b/hw/9pfs/9p.c
 @@ -37,6 +37,11 @@
@@ -2932,7 +2938,22 @@ index 730d1279..fd12d680 100644
          if (err < 0) {
              goto out;
          }
-@@ -4173,7 +4213,7 @@ out_nofid:
+@@ -4064,6 +4104,14 @@ static void coroutine_fn v9fs_xattrwalk(void *opaque)
+         goto out_nofid;
+     }
+     trace_v9fs_xattrwalk(pdu->tag, pdu->id, fid, newfid, name.data);
++#ifdef CONFIG_WIN32
++    /*
++     * Extended attributes would be alternate data streams of the host's
++     * files. The guest has no use for those, and is told so.
++     */
++    err = -EOPNOTSUPP;
++    goto out_nofid;
++#endif
+ 
+     file_fidp = get_fid(pdu, fid);
+     if (file_fidp == NULL) {
+@@ -4173,7 +4221,7 @@ out_nofid:
  #if defined(CONFIG_LINUX)
  /* Currently, only Linux has XATTR_SIZE_MAX */
  #define P9_XATTR_SIZE_MAX XATTR_SIZE_MAX
@@ -2941,7 +2962,7 @@ index 730d1279..fd12d680 100644
  /*
   * Darwin doesn't seem to define a maximum xattr size in its user
   * space header, so manually configure it across platforms as 64k.
-@@ -4200,6 +4240,8 @@ out_nofid:
+@@ -4200,6 +4248,8 @@ out_nofid:
  
  static void coroutine_fn v9fs_xattrcreate(void *opaque)
  {
@@ -2950,7 +2971,7 @@ index 730d1279..fd12d680 100644
      int flags, rflags = 0;
      int32_t fid;
      uint64_t size;
-@@ -4208,7 +4250,6 @@ static void coroutine_fn v9fs_xattrcreate(void *opaque)
+@@ -4208,7 +4258,6 @@ static void coroutine_fn v9fs_xattrcreate(void *opaque)
      size_t offset = 7;
      V9fsFidState *file_fidp;
      V9fsFidState *xattr_fidp;
@@ -2958,7 +2979,22 @@ index 730d1279..fd12d680 100644
  
      v9fs_string_init(&name);
      err = pdu_unmarshal(pdu, offset, "dsqd", &fid, &name, &size, &flags);
-@@ -4267,6 +4308,9 @@ out_put_fid:
+@@ -4216,6 +4265,14 @@ static void coroutine_fn v9fs_xattrcreate(void *opaque)
+         goto out_nofid;
+     }
+     trace_v9fs_xattrcreate(pdu->tag, pdu->id, fid, name.data, size, flags);
++#ifdef CONFIG_WIN32
++    /*
++     * Extended attributes would be alternate data streams of the host's
++     * files. The guest has no use for those, and is told so.
++     */
++    err = -EOPNOTSUPP;
++    goto out_nofid;
++#endif
+ 
+     if (flags & ~(P9_XATTR_CREATE | P9_XATTR_REPLACE)) {
+         err = -EINVAL;
+@@ -4267,6 +4324,9 @@ out_put_fid:
  out_nofid:
      pdu_complete(pdu, err);
      v9fs_string_free(&name);
@@ -2968,7 +3004,7 @@ index 730d1279..fd12d680 100644
  }
  
  static void coroutine_fn v9fs_readlink(void *opaque)
-@@ -4577,11 +4621,28 @@ void v9fs_reset(V9fsState *s)
+@@ -4577,11 +4637,28 @@ void v9fs_reset(V9fsState *s)
  
  static void __attribute__((__constructor__)) v9fs_set_fd_limit(void)
  {
@@ -3129,6 +3165,709 @@ index f71f287d..90cf6ed7 100644
      if (qemu_egl_display) {
          virtio_gpu_3d_cbs.version = 4;
          virtio_gpu_3d_cbs.get_egl_display = virgl_get_egl_display;
+diff --git a/hw/usb/dev-far.c b/hw/usb/dev-far.c
+new file mode 100644
+index 00000000..b4955d7b
+--- /dev/null
++++ b/hw/usb/dev-far.c
+@@ -0,0 +1,697 @@
++/*
++ * A USB device that is plugged into another place, reached over a character
++ * device that speaks the messages of USB/IP (Linux: Documentation/usb/usbip_protocol.rst).
++ *
++ * Whoever holds the other end has already asked for the device; only
++ * USBIP_CMD_SUBMIT, USBIP_CMD_UNLINK and their replies pass here.
++ *
++ * Copyright (c) 2026 The Microman authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/bswap.h"
++#include "qemu/error-report.h"
++#include "qemu/iov.h"
++#include "qemu/module.h"
++#include "qapi/error.h"
++#include "chardev/char-fe.h"
++#include "hw/core/qdev-properties.h"
++#include "hw/core/qdev-properties-system.h"
++#include "hw/usb/usb.h"
++#include "migration/vmstate.h"
++#include "qom/object.h"
++
++#define TYPE_USB_FAR "usb-far"
++OBJECT_DECLARE_SIMPLE_TYPE(FarDevice, USB_FAR)
++
++enum { CMD_SUBMIT = 1, CMD_UNLINK = 2, RET_SUBMIT = 3, RET_UNLINK = 4 };
++
++#define HEADER      48
++#define ISO_ENTRY   16
++/* The device's driver on the other side takes no more in one go. */
++#define ISO_PACKETS 8
++#define ISO_URBS    8
++#define ISO_KEEP    (ISO_PACKETS * ISO_URBS * 2)
++#define MOST        (16 * 1024 * 1024)
++
++/* Numbers of Linux, which the protocol uses. */
++#define FAR_EPIPE     32
++#define FAR_EOVERFLOW 75
++#define FAR_ESHUTDOWN 108
++#define FAR_ENODEV    19
++
++typedef struct FarRequest {
++    uint32_t seq;
++    USBPacket *p;       /* NULL once nobody waits for it */
++    bool in;
++    uint32_t length;
++    uint8_t iso;        /* endpoint number of a stream, or 0 */
++    uint32_t stream;    /* which run of the stream it belongs to */
++    QTAILQ_ENTRY(FarRequest) next;
++} FarRequest;
++
++typedef struct FarPiece {
++    uint32_t length;
++    QSIMPLEQ_ENTRY(FarPiece) next;
++    uint8_t data[];
++} FarPiece;
++
++/* A stream of sound or pictures in one direction. */
++typedef struct FarStream {
++    QSIMPLEQ_HEAD(, FarPiece) pieces;
++    uint32_t count, flying, run;
++    bool started;
++} FarStream;
++
++struct FarDevice {
++    USBDevice dev;
++    CharFrontend chr;
++    uint32_t speed;
++
++    uint32_t seq;
++    QTAILQ_HEAD(, FarRequest) requests;
++    FarStream in[USB_MAX_ENDPOINTS + 1], out[USB_MAX_ENDPOINTS + 1];
++    GByteArray *had;
++    bool gone;
++    QEMUBH *leave;
++
++    /* Descriptors of the configurations, as the VM read them. */
++    GByteArray *configs[4];
++};
++
++static void far_send(FarDevice *s, const void *data, size_t size)
++{
++    if (!s->gone && size) {
++        qemu_chr_fe_write_all(&s->chr, data, size);
++    }
++}
++
++static void far_clear(FarStream *f)
++{
++    FarPiece *piece;
++
++    while ((piece = QSIMPLEQ_FIRST(&f->pieces))) {
++        QSIMPLEQ_REMOVE_HEAD(&f->pieces, next);
++        g_free(piece);
++    }
++    f->count = f->flying = 0;
++    f->started = false;
++    f->run++;
++}
++
++static void far_forget(FarDevice *s)
++{
++    FarRequest *r, *more;
++
++    QTAILQ_FOREACH_SAFE(r, &s->requests, next, more) {
++        USBPacket *p = r->p;
++        QTAILQ_REMOVE(&s->requests, r, next);
++        g_free(r);
++        if (p) {
++            p->status = USB_RET_NODEV;
++            if (p->ep->nr == 0) {
++                usb_generic_async_ctrl_complete(&s->dev, p);
++            } else {
++                usb_packet_complete(&s->dev, p);
++            }
++        }
++    }
++}
++
++/* It was unplugged, or the other end closed. Not from inside a packet. */
++static void far_leave(void *opaque)
++{
++    FarDevice *s = opaque;
++
++    far_forget(s);
++    if (s->dev.attached) {
++        usb_device_detach(&s->dev);
++    }
++}
++
++static void far_broken(FarDevice *s, const char *why)
++{
++    if (!s->gone) {
++        if (why) {
++            error_report("usb-far: %s", why);
++        }
++        s->gone = true;
++        qemu_bh_schedule(s->leave);
++    }
++}
++
++static FarRequest *far_request(FarDevice *s, USBPacket *p, bool in, uint32_t length)
++{
++    FarRequest *r = g_new0(FarRequest, 1);
++
++    s->seq = s->seq % 0x7fffffff + 1;
++    r->seq = s->seq;
++    r->p = p;
++    r->in = in;
++    r->length = length;
++    QTAILQ_INSERT_TAIL(&s->requests, r, next);
++    return r;
++}
++
++static void far_submit(FarDevice *s, FarRequest *r, int ep, uint32_t flags, uint32_t packets, uint32_t interval, const uint8_t *setup)
++{
++    uint8_t h[HEADER] = {};
++
++    stl_be_p(h, CMD_SUBMIT);
++    stl_be_p(h + 4, r->seq);
++    stl_be_p(h + 12, r->in);
++    stl_be_p(h + 16, ep);
++    stl_be_p(h + 20, flags);
++    stl_be_p(h + 24, r->length);
++    stl_be_p(h + 32, packets);
++    stl_be_p(h + 36, interval);
++    if (setup) {
++        memcpy(h + 40, setup, 8);
++    }
++    far_send(s, h, sizeof(h));
++}
++
++/* ---- What the endpoints are, from the descriptors that the VM reads. */
++
++static void far_endpoints(FarDevice *s)
++{
++    USBDevice *dev = &s->dev;
++    GByteArray *c = NULL;
++    int alt = -1, number = -1;
++
++    for (int i = 0; i < ARRAY_SIZE(s->configs); i++) {
++        if (s->configs[i] && s->configs[i]->data[5] == dev->configuration) {
++            c = s->configs[i];
++        }
++    }
++    usb_ep_reset(dev);
++    if (!c) {
++        return;
++    }
++    for (guint at = 0; at + 2 <= c->len && c->data[at] >= 2 && at + c->data[at] <= c->len; at += c->data[at]) {
++        const uint8_t *d = c->data + at;
++        if (d[1] == USB_DT_INTERFACE && d[0] >= 9) {
++            number = d[2];
++            alt = d[3];
++        } else if (d[1] == USB_DT_ENDPOINT && d[0] >= 7 && number >= 0 && number < USB_MAX_INTERFACES && dev->altsetting[number] == alt) {
++            int pid = d[2] & USB_DIR_IN ? USB_TOKEN_IN : USB_TOKEN_OUT, nr = d[2] & 0x0f;
++            if (nr) {
++                usb_ep_set_type(dev, pid, nr, d[3] & 3);
++                usb_ep_set_ifnum(dev, pid, nr, number);
++                usb_ep_set_max_packet_size(dev, pid, nr, lduw_le_p(d + 4));
++                usb_ep_set_halted(dev, pid, nr, 0);
++            }
++        }
++    }
++}
++
++/*
++ * Disks may offer a faster way that needs streams (UAS), which USB/IP does
++ * not carry. That offer is hidden, and they use the ordinary one.
++ */
++static void far_config(FarDevice *s, uint8_t *data, uint32_t length, int index)
++{
++    if (length < 9 || data[1] != USB_DT_CONFIG) {
++        return;
++    }
++    for (uint32_t at = 0; at + 2 <= length && data[at] >= 2 && at + data[at] <= length; at += data[at]) {
++        uint8_t *d = data + at;
++        if (d[1] == USB_DT_INTERFACE && d[0] >= 9 && d[5] == USB_CLASS_MASS_STORAGE && d[7] == 0x62) {
++            d[5] = d[6] = d[7] = 0xff;
++        }
++    }
++    if (index < ARRAY_SIZE(s->configs) && length >= lduw_le_p(data + 2)) {
++        if (s->configs[index]) {
++            g_byte_array_unref(s->configs[index]);
++        }
++        s->configs[index] = g_byte_array_append(g_byte_array_new(), data, length);
++    }
++}
++
++/* ---- From the VM. */
++
++static void far_control(USBDevice *dev, USBPacket *p, int request, int value, int index, int length, uint8_t *data)
++{
++    FarDevice *s = USB_FAR(dev);
++    bool in = request & DeviceRequest;
++    FarRequest *r;
++
++    if (s->gone) {
++        p->status = USB_RET_NODEV;
++        return;
++    }
++    if (request == (DeviceOutRequest | USB_REQ_SET_ADDRESS)) {
++        dev->addr = value;
++        return;
++    }
++    r = far_request(s, p, in, length);
++    far_submit(s, r, 0, in ? 0x200 : 0, 0, 0, dev->setup_buf);
++    if (!in) {
++        far_send(s, data, length);
++    }
++    p->status = USB_RET_ASYNC;
++}
++
++static uint32_t far_interval(USBDevice *dev, int pid, int nr)
++{
++    /* Only a hint: the other side reads the device's own descriptors. */
++    return usb_ep_get_type(dev, pid, nr) == USB_ENDPOINT_XFER_BULK ? 0 : 1;
++}
++
++static void far_stream_submit(FarDevice *s, FarStream *f, bool in, int nr, uint32_t size)
++{
++    uint8_t entries[ISO_PACKETS * ISO_ENTRY] = {};
++    FarPiece *pieces[ISO_PACKETS];
++    uint32_t total = 0;
++    FarRequest *r;
++
++    for (int i = 0; i < ISO_PACKETS; i++) {
++        uint32_t length = size;
++        if (!in) {
++            pieces[i] = QSIMPLEQ_FIRST(&f->pieces);
++            QSIMPLEQ_REMOVE_HEAD(&f->pieces, next);
++            f->count--;
++            length = pieces[i]->length;
++        }
++        stl_be_p(entries + i * ISO_ENTRY, total);
++        stl_be_p(entries + i * ISO_ENTRY + 4, length);
++        total += length;
++    }
++    r = far_request(s, NULL, in, total);
++    r->iso = nr;
++    r->stream = f->run;
++    f->flying++;
++    far_submit(s, r, nr, 2 | (in ? 0x200 : 0), ISO_PACKETS, 1, NULL);
++    if (!in) {
++        for (int i = 0; i < ISO_PACKETS; i++) {
++            far_send(s, pieces[i]->data, pieces[i]->length);
++            g_free(pieces[i]);
++        }
++    }
++    far_send(s, entries, sizeof(entries));
++}
++
++/* The controller asks at its own pace, and gets what has come until then. */
++static void far_stream(FarDevice *s, USBPacket *p)
++{
++    bool in = p->pid == USB_TOKEN_IN;
++    FarStream *f = in ? &s->in[p->ep->nr] : &s->out[p->ep->nr];
++    FarPiece *piece;
++
++    if (in) {
++        /* A driver makes room for as much as can come in one moment. */
++        uint32_t size = MIN(p->iov.size, 65535);
++        /* Some are waited for, so that a late one leaves no gap. */
++        if (f->count >= ISO_PACKETS * 2) {
++            f->started = true;
++        }
++        piece = f->started ? QSIMPLEQ_FIRST(&f->pieces) : NULL;
++        if (piece) {
++            QSIMPLEQ_REMOVE_HEAD(&f->pieces, next);
++            f->count--;
++            usb_packet_copy(p, piece->data, MIN(piece->length, p->iov.size));
++            g_free(piece);
++        } else {
++            f->started = false;
++        }
++        while (f->flying < ISO_URBS && f->count + f->flying * ISO_PACKETS < ISO_KEEP) {
++            far_stream_submit(s, f, true, p->ep->nr, size);
++        }
++        return;
++    }
++    if (f->count >= ISO_KEEP) {
++        return; /* The device does not keep up. */
++    }
++    piece = g_malloc(sizeof(*piece) + p->iov.size);
++    piece->length = p->iov.size;
++    usb_packet_copy(p, piece->data, p->iov.size);
++    QSIMPLEQ_INSERT_TAIL(&f->pieces, piece, next);
++    f->count++;
++    if (f->count >= ISO_PACKETS * 2) {
++        f->started = true;
++    }
++    while (f->started && f->count >= ISO_PACKETS && f->flying < ISO_URBS) {
++        far_stream_submit(s, f, false, p->ep->nr, 0);
++    }
++}
++
++static void far_data(USBDevice *dev, USBPacket *p)
++{
++    FarDevice *s = USB_FAR(dev);
++    bool in = p->pid == USB_TOKEN_IN;
++    FarRequest *r;
++
++    if (s->gone) {
++        p->status = USB_RET_NODEV;
++        return;
++    }
++    switch (usb_ep_get_type(dev, p->pid, p->ep->nr)) {
++    case USB_ENDPOINT_XFER_ISOC:
++        far_stream(s, p);
++        return;
++    case USB_ENDPOINT_XFER_BULK:
++    case USB_ENDPOINT_XFER_INT:
++        break;
++    default:
++        p->status = USB_RET_STALL;
++        return;
++    }
++    if (p->iov.size > MOST) {
++        p->status = USB_RET_STALL;
++        return;
++    }
++    r = far_request(s, p, in, p->iov.size);
++    far_submit(s, r, p->ep->nr, (in ? 0x200 : 0) | (in && p->short_not_ok ? 1 : 0), 0, far_interval(dev, p->pid, p->ep->nr), NULL);
++    if (!in && p->iov.size) {
++        g_autofree uint8_t *data = g_malloc(p->iov.size);
++        iov_to_buf(p->iov.iov, p->iov.niov, 0, data, p->iov.size);
++        far_send(s, data, p->iov.size);
++    }
++    p->status = USB_RET_ASYNC;
++}
++
++static void far_unlink(FarDevice *s, FarRequest *r)
++{
++    uint8_t h[HEADER] = {};
++
++    r->p = NULL;
++    stl_be_p(h, CMD_UNLINK);
++    /* Answered under a number of its own, which leads back to this one. */
++    stl_be_p(h + 4, r->seq | 0x80000000);
++    stl_be_p(h + 20, r->seq);
++    far_send(s, h, sizeof(h));
++}
++
++static void far_cancel(USBDevice *dev, USBPacket *p)
++{
++    FarDevice *s = USB_FAR(dev);
++    FarRequest *r;
++
++    QTAILQ_FOREACH(r, &s->requests, next) {
++        if (r->p == p) {
++            far_unlink(s, r);
++            return;
++        }
++    }
++}
++
++static void far_streams_stop(FarDevice *s, int interface)
++{
++    for (int nr = 1; nr <= USB_MAX_ENDPOINTS; nr++) {
++        for (int in = 0; in < 2; in++) {
++            USBEndpoint *ep = usb_ep_get(&s->dev, in ? USB_TOKEN_IN : USB_TOKEN_OUT, nr);
++            FarStream *f = in ? &s->in[nr] : &s->out[nr];
++            if (interface < 0 || ep->ifnum == interface) {
++                far_clear(f);
++            }
++        }
++    }
++}
++
++static void far_reset(USBDevice *dev)
++{
++    FarDevice *s = USB_FAR(dev);
++
++    /* The device itself is not reset: the protocol has nothing for it. */
++    far_streams_stop(s, -1);
++    dev->configuration = 0;
++    memset(dev->altsetting, 0, sizeof(dev->altsetting));
++    usb_ep_reset(dev);
++}
++
++/* ---- From the device. */
++
++static int far_status(int32_t status)
++{
++    switch (status) {
++    case 0:
++        return USB_RET_SUCCESS;
++    case -FAR_EPIPE:
++        return USB_RET_STALL;
++    case -FAR_EOVERFLOW:
++        return USB_RET_BABBLE;
++    case -FAR_ENODEV:
++    case -FAR_ESHUTDOWN:
++        return USB_RET_NODEV;
++    case -121: /* Shorter than asked for, which the VM sees by the length. */
++        return USB_RET_SUCCESS;
++    default:
++        return USB_RET_IOERROR;
++    }
++}
++
++static void far_control_done(FarDevice *s, USBPacket *p, uint8_t *data, uint32_t length)
++{
++    USBDevice *dev = &s->dev;
++    int request = dev->setup_buf[0] << 8 | dev->setup_buf[1];
++    int value = lduw_le_p(dev->setup_buf + 2), index = lduw_le_p(dev->setup_buf + 4);
++
++    if (p->status != USB_RET_SUCCESS) {
++        return;
++    }
++    switch (request) {
++    case DeviceRequest | USB_REQ_GET_DESCRIPTOR:
++        if (value >> 8 == USB_DT_CONFIG) {
++            far_config(s, data, length, value & 0xff);
++        }
++        break;
++    case DeviceOutRequest | USB_REQ_SET_CONFIGURATION:
++        far_streams_stop(s, -1);
++        dev->configuration = value & 0xff;
++        memset(dev->altsetting, 0, sizeof(dev->altsetting));
++        far_endpoints(s);
++        break;
++    case InterfaceOutRequest | USB_REQ_SET_INTERFACE:
++        if (index < USB_MAX_INTERFACES) {
++            far_streams_stop(s, index);
++            dev->altsetting[index] = value;
++            far_endpoints(s);
++        }
++        break;
++    case EndpointOutRequest | USB_REQ_CLEAR_FEATURE:
++        if (value == 0 && index & 0x0f) {
++            usb_ep_set_halted(dev, index & USB_DIR_IN ? USB_TOKEN_IN : USB_TOKEN_OUT, index & 0x0f, 0);
++        }
++        break;
++    }
++}
++
++static void far_stream_done(FarDevice *s, FarRequest *r, const uint8_t *data, uint32_t length, const uint8_t *entries, uint32_t packets)
++{
++    FarStream *f = r->in ? &s->in[r->iso] : &s->out[r->iso];
++
++    if (r->stream != f->run) {
++        return; /* From before it was stopped. */
++    }
++    f->flying--;
++    for (uint32_t i = 0; r->in && i < packets; i++) {
++        uint32_t size = ldl_be_p(entries + i * ISO_ENTRY + 8);
++        FarPiece *piece;
++        if (size > length) {
++            far_broken(s, "a stream with wrong lengths");
++            return;
++        }
++        piece = g_malloc(sizeof(*piece) + size);
++        piece->length = size;
++        memcpy(piece->data, data, size);
++        data += size;
++        length -= size;
++        QSIMPLEQ_INSERT_TAIL(&f->pieces, piece, next);
++        f->count++;
++    }
++}
++
++/* Takes one whole message, and says how long it was, or 0 if more is needed. */
++static size_t far_message(FarDevice *s, uint8_t *h, size_t size)
++{
++    uint32_t command, seq, actual, packets, body = 0, entries = 0;
++    int32_t status;
++    FarRequest *r;
++    USBPacket *p;
++
++    if (size < HEADER) {
++        return 0;
++    }
++    command = ldl_be_p(h);
++    seq = ldl_be_p(h + 4);
++    status = ldl_be_p(h + 20);
++    actual = ldl_be_p(h + 24);
++    packets = ldl_be_p(h + 32);
++    if (command == RET_UNLINK) {
++        seq &= 0x7fffffff;
++    } else if (command != RET_SUBMIT) {
++        far_broken(s, "an unknown message");
++        return 0;
++    }
++    QTAILQ_FOREACH(r, &s->requests, next) {
++        if (r->seq == seq) {
++            break;
++        }
++    }
++    if (command == RET_UNLINK) {
++        if (r && !r->p) {
++            QTAILQ_REMOVE(&s->requests, r, next);
++            g_free(r);
++        }
++        return HEADER;
++    }
++    if (!r || actual > r->length || (r->iso && packets != ISO_PACKETS)) {
++        far_broken(s, "an answer that does not fit");
++        return 0;
++    }
++    if (r->in) {
++        body = actual;
++    }
++    if (r->iso) {
++        entries = packets * ISO_ENTRY;
++    }
++    if (size < HEADER + body + entries) {
++        return 0;
++    }
++    QTAILQ_REMOVE(&s->requests, r, next);
++    p = r->p;
++    if (r->iso) {
++        far_stream_done(s, r, h + HEADER, body, h + HEADER + body, packets);
++    } else if (p) {
++        p->status = far_status(status);
++        if (p->ep->nr == 0) {
++            uint32_t length = MIN(actual, sizeof(s->dev.data_buf));
++            if (r->in) {
++                memcpy(s->dev.data_buf, h + HEADER, length);
++            }
++            far_control_done(s, p, s->dev.data_buf, length);
++            p->actual_length = r->in ? length : 0;
++            usb_generic_async_ctrl_complete(&s->dev, p);
++        } else {
++            if (r->in) {
++                usb_packet_copy(p, h + HEADER, actual);
++            } else {
++                p->actual_length = p->status == USB_RET_SUCCESS ? r->length : actual;
++            }
++            usb_packet_complete(&s->dev, p);
++        }
++    }
++    g_free(r);
++    return HEADER + body + entries;
++}
++
++static int far_can_read(void *opaque)
++{
++    return 65536;
++}
++
++static void far_read(void *opaque, const uint8_t *data, int size)
++{
++    FarDevice *s = opaque;
++    size_t at = 0, took;
++
++    if (s->gone) {
++        return;
++    }
++    g_byte_array_append(s->had, data, size);
++    while (!s->gone && (took = far_message(s, s->had->data + at, s->had->len - at))) {
++        at += took;
++    }
++    g_byte_array_remove_range(s->had, 0, at);
++}
++
++static void far_event(void *opaque, QEMUChrEvent event)
++{
++    if (event == CHR_EVENT_CLOSED) {
++        far_broken(opaque, NULL);
++    }
++}
++
++/* ---- */
++
++static void far_realize(USBDevice *dev, Error **errp)
++{
++    FarDevice *s = USB_FAR(dev);
++
++    if (!qemu_chr_fe_backend_connected(&s->chr)) {
++        error_setg(errp, "Parameter 'chardev' is missing");
++        return;
++    }
++    if (s->speed > USB_SPEED_SUPER) {
++        error_setg(errp, "Parameter 'speed' is 0 to 3");
++        return;
++    }
++    dev->speed = s->speed;
++    dev->speedmask = 1 << s->speed;
++    dev->flags |= 1 << USB_DEV_FLAG_IS_HOST;
++    dev->auto_attach = 0;
++    QTAILQ_INIT(&s->requests);
++    for (int i = 0; i <= USB_MAX_ENDPOINTS; i++) {
++        QSIMPLEQ_INIT(&s->in[i].pieces);
++        QSIMPLEQ_INIT(&s->out[i].pieces);
++    }
++    s->had = g_byte_array_new();
++    s->leave = qemu_bh_new_guarded(far_leave, s, &dev->qdev.mem_reentrancy_guard);
++    usb_ep_init(dev);
++    usb_device_attach(dev, errp);
++    if (*errp) {
++        return;
++    }
++    qemu_chr_fe_set_handlers(&s->chr, far_can_read, far_read, far_event, NULL, s, NULL, true);
++}
++
++static void far_unrealize(USBDevice *dev)
++{
++    FarDevice *s = USB_FAR(dev);
++
++    s->gone = true;
++    qemu_chr_fe_deinit(&s->chr, false);
++    qemu_bh_delete(s->leave);
++    far_forget(s);
++    far_streams_stop(s, -1);
++    for (int i = 0; i < ARRAY_SIZE(s->configs); i++) {
++        if (s->configs[i]) {
++            g_byte_array_unref(s->configs[i]);
++        }
++    }
++    g_byte_array_unref(s->had);
++}
++
++static const Property far_properties[] = {
++    DEFINE_PROP_CHR("chardev", FarDevice, chr),
++    DEFINE_PROP_UINT32("speed", FarDevice, speed, USB_SPEED_FULL),
++};
++
++static const VMStateDescription far_vmstate = {
++    .name = TYPE_USB_FAR,
++    .unmigratable = 1,
++};
++
++static void far_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
++
++    uc->product_desc   = "USB device from another place";
++    uc->realize        = far_realize;
++    uc->unrealize      = far_unrealize;
++    uc->cancel_packet  = far_cancel;
++    uc->handle_reset   = far_reset;
++    uc->handle_control = far_control;
++    uc->handle_data    = far_data;
++    dc->vmsd           = &far_vmstate;
++    dc->desc           = "USB device over USB/IP";
++    device_class_set_props(dc, far_properties);
++    set_bit(DEVICE_CATEGORY_MISC, dc->categories);
++}
++
++static const TypeInfo far_info = {
++    .name          = TYPE_USB_FAR,
++    .parent        = TYPE_USB_DEVICE,
++    .instance_size = sizeof(FarDevice),
++    .class_init    = far_class_init,
++};
++
++static void far_register_types(void)
++{
++    type_register_static(&far_info);
++}
++
++type_init(far_register_types)
 diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
 index f363449f..d2dbc844 100644
 --- a/hw/usb/dev-hid.c
@@ -3178,6 +3917,20 @@ index f363449f..d2dbc844 100644
          },
      },
  };
+diff --git a/hw/usb/meson.build b/hw/usb/meson.build
+index 429dcd6a..841310a5 100644
+--- a/hw/usb/meson.build
++++ b/hw/usb/meson.build
+@@ -74,6 +74,9 @@ if canokey.found()
+   system_ss.add(when: 'CONFIG_USB_CANOKEY', if_true: [canokey, files('canokey.c')])
+ endif
+ 
++# a device plugged in elsewhere, over USB/IP
++system_ss.add(when: 'CONFIG_USB', if_true: files('dev-far.c'))
++
+ # usb redirect
+ if usbredir.found()
+   usbredir_ss = ss.source_set()
 diff --git a/meson.build b/meson.build
 index 35e10d8c..1409a90c 100644
 --- a/meson.build
