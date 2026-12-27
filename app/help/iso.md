@@ -12,7 +12,7 @@ The page **Hardware** has them. Windows 11 needs all three, and the guided setup
 
 ## What is not tested yet
 
-{app} checks its own part, with UEFI, Secure Boot and the TPM, with a small test system. **Windows 11** and Windows Server have not been installed for real yet. Other systems may lack drivers for the disk or network during installation.
+{app} checks its own part, with UEFI, Secure Boot and the TPM, with a small test system and with Windows Server 2025 and 2022. **Windows 11** has not been installed for real yet. Other systems may lack drivers for the disk or network during installation.
 
 Systems that need the PC's video decoder do not get it.
 

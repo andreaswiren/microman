@@ -51,7 +51,9 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, driv
     let iso = vm.is_iso();
     // What Windows knows without drivers of its own.
     let plain = iso && !vm.virtio;
-    let gpu = gpu && !plain;
+    let windows = iso && vm.os == "windows";
+    // Its driver for the fast screen has no 3D, and shows nothing on the card that has.
+    let gpu = gpu && !plain && !windows;
     let hot = !iso && !saved.job;
     let pc = crate::hardware::host();
     let socket = |name: &str| slashes(&run.join(name));
@@ -101,7 +103,6 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, driv
         // ready to start from when the drivers are installed.
         add("-blockdev", json!({ "driver": "null-co", "node-name": "none", "size": 1 << 20, "read-only": true }).to_string());
         add("-device", "virtio-blk-pci,drive=none".into());
-        add("-rtc", "base=localtime".into());
     } else {
         add("-object", "iothread,id=io0".into());
         add("-device", format!("virtio-blk-pci,drive=d0,iothread=io0,bootindex={},werror=stop,rerror=report", if iso { place(false) } else { 0 }));
@@ -118,6 +119,10 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, driv
         add("-blockdev", image.to_string());
         let id = crate::drives::id(number);
         add("-device", if plain { format!("ide-hd,bus=ide.{},drive={id},serial={id},werror=stop,rerror=report", n + 3) } else { device.to_string() });
+    }
+    if plain || windows {
+        // Windows and what is like it keep the local time in the PC's clock.
+        add("-rtc", "base=localtime".into());
     }
     if saved.job {
         // What to do, as a small disk, and room to work in.
@@ -193,7 +198,8 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, driv
     }
     if sound {
         add("-audiodev", format!("dsound,id=snd{}", if saved.microphone { "" } else { ",in.voices=0" }));
-        if plain {
+        // Windows has no driver for the other one.
+        if plain || windows {
             add("-device", "ich9-intel-hda".into());
             add("-device", "hda-output,audiodev=snd".into());
         } else {

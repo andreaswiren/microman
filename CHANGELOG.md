@@ -5,7 +5,10 @@
 - More ready-made systems: **CachyOS** with KDE Plasma or COSMIC, **Ubuntu 26.04** with GNOME, and
   **Omarchy**. Debian 13 can have the **COSMIC** desktop too.
 - **Windows Server 2025 and 2022** can install themselves from Microsoft's evaluation, with the
-  drivers and the guest agent. Not tried with Microsoft's files yet.
+  drivers and the guest agent. Both were tried with Microsoft's files.
+- ISO files you put in the folder for ISO files yourself are found.
+- A VM made from an ISO file shows the name of what is installed in it, once the guest agent runs.
+- Windows VMs with the fast hardware have a picture, sound and the right time.
 - **USB devices** of the PC can be added to a VM one by one, under **Hardware** or with the USB button in
   its title bar. For each you choose whether it connects again after a restart of the VM and of the PC.
   It needs usbipd-win, which Microman offers to install. Not tried with a real device yet.

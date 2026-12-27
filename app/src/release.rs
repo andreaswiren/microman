@@ -45,7 +45,7 @@ fn compare(a: &str, b: &str) -> Ordering {
 
 /// Whether `name` is `pattern` with a version for each *: it starts with a
 /// digit, and is no test release.
-fn matches(pattern: &str, name: &str) -> bool {
+pub fn matches(pattern: &str, name: &str) -> bool {
     let Some((before, after)) = pattern.split_once('*') else { return pattern == name };
     let Some(rest) = name.strip_prefix(before) else { return false };
     // What stands before the * can already be a part of the version.

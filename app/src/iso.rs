@@ -120,6 +120,19 @@ pub struct Kept {
     pub checked: bool,
 }
 
+/// The newest file for each source, as its address ends.
+fn in_folder(folder: &Path, sources: &[Source]) -> Vec<(String, Kept)> {
+    let files: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| {
+        let about = e.metadata().ok().filter(|m| m.is_file() && m.len() > 0)?;
+        Some((about.modified().ok()?, e.file_name().into_string().ok().filter(|n| n.to_lowercase().ends_with(".iso"))?, e.path()))
+    }).collect();
+    sources.iter().filter_map(|s| {
+        let name = s.address.rsplit('/').next().filter(|n| n.ends_with(".iso"))?;
+        let (_, release, file) = files.iter().filter(|(_, n, _)| release::matches(name, n)).max()?;
+        Some((s.id.clone(), Kept { file: file.clone(), release: release.clone(), checked: false }))
+    }).collect()
+}
+
 /// isos.json in the data folder.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -200,10 +213,21 @@ impl Microman {
         source.map(|s| s.name).unwrap_or_else(|| Path::new(dvd).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
+    /// Finds files that were put into the folder by hand, by their names.
+    pub fn adopt_isos(&mut self) {
+        let missing: Vec<_> = self.iso_sources().into_iter().filter(|s| !self.has_iso(&s.id)).collect();
+        let found = in_folder(&self.settings.iso_folder, &missing);
+        if !found.is_empty() {
+            self.isos.book.kept.extend(found);
+            self.isos.save();
+        }
+    }
+
     // ---- looking for releases
 
     /// Once a day, for the systems whose ISO file is on this PC.
     pub fn watch_isos(&mut self, cx: &mut Context<Self>) {
+        self.adopt_isos();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(8)).await;
             while this
@@ -528,6 +552,20 @@ impl Microman {
 mod tests {
     use super::{Source, builtin, id_for, sources};
     use crate::template::KINDS;
+
+    #[test]
+    fn finds_files_put_there_by_hand() {
+        let folder = std::env::temp_dir().join(format!("mm-isos-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["SERVER_EVAL_x64FRE_en-us.iso", "a.SERVER_EVAL_x64FRE_en-us.iso", "virtio-win-0.1.302.iso", "virtio-win-0.1.303.iso.part", "other.iso"] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        let found = super::in_folder(&folder, &builtin());
+        std::fs::remove_dir_all(&folder).unwrap();
+        let mut found: Vec<_> = found.iter().map(|(id, k)| (id.as_str(), k.release.as_str())).collect();
+        found.sort();
+        assert_eq!(found, [("virtio-win", "virtio-win-0.1.302.iso"), ("windows-server-2022", "SERVER_EVAL_x64FRE_en-us.iso")]);
+    }
 
     #[test]
     fn what_came_along_is_complete_and_can_be_changed() {

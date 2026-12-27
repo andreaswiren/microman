@@ -117,8 +117,11 @@ impl Microman {
         let Some(m) = self.machines.iter().find(|m| m.vm.name == name) else { return String::new() };
         let system = self.library.system(&m.vm.system);
         let desktop = system.and_then(|s| s.desktops.iter().find(|d| d.id == m.vm.desktop));
-        let parts = [system.map(|s| s.name.as_str()), desktop.map(|d| d.name.as_str())];
-        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+        let name = m.system(&self.library);
+        match desktop {
+            Some(d) if !m.vm.is_iso() => format!("{name}, {}", d.name),
+            _ => name,
+        }
     }
 
     pub fn live(&self, name: &str) -> Option<&Entity<Live>> {

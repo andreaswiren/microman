@@ -168,7 +168,7 @@ impl Microman {
         let mut masters = vec![];
         for (i, m) in self.machines.iter().enumerate().filter(|(_, m)| m.vm.master) {
             let name = m.vm.name.clone();
-            let system = self.library.system(&m.vm.system).map_or(m.vm.system.clone(), |s| s.name.clone());
+            let system = m.system(&self.library);
             if !fits(format!("{name} {system} master")) {
                 continue;
             }
@@ -264,7 +264,7 @@ impl Microman {
         let desktop = system.and_then(|s| s.desktops.iter().find(|d| d.id == m.vm.desktop)).map_or(m.vm.desktop.clone(), |d| format!("{} {}", d.name, d.version));
         let apps: Vec<_> = m.vm.apps.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
         let facts = vec![
-            div().child(row("monitor", "System", "", &t).child(value(system.map_or(m.vm.system.clone(), |s| s.name.clone()), &t))),
+            div().child(row("monitor", "System", "", &t).child(value(m.system(&self.library), &t))),
             row("layout-dashboard", "Desktop", "", &t).child(value(desktop, &t)),
             row("package", "Apps", if apps.is_empty() { "Only what comes with the system".into() } else { apps.join(", ") }, &t),
             row("cpu", "Hardware of new clones", "", &t).child(value(format!("{} processors, {} memory, {} disk", m.vm.cpus, crate::sizes::amount(m.vm.memory), crate::sizes::amount(m.vm.disk)), &t)),

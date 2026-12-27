@@ -143,7 +143,7 @@ impl Microman {
         let fact = |image: &str, text: String| {
             h_flex().gap_1p5().child(icon(image).size_4()).child(text).text_sm().text_color(t.muted_foreground)
         };
-        let system = self.library.system(&m.vm.system).map_or(m.vm.system.clone(), |s| s.name.clone());
+        let system = m.system(&self.library);
         let main = if locked {
             div().into_any_element()
         } else if running {

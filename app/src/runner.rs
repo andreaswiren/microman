@@ -92,6 +92,13 @@ struct Live {
     has: (u64, u64),
 }
 
+/// Asks Linux how many bytes of memory and disk are in use.
+const USED: &str = "awk '/MemTotal/{t=$2}/MemAvailable/{print (t-$2)*1024}' /proc/meminfo; df -B1 --output=used / | tail -1";
+
+fn numbers(text: &str) -> VecDeque<f64> {
+    text.split_whitespace().filter_map(|n| n.parse().ok()).collect()
+}
+
 struct Runner {
     folder: PathBuf,
     run: PathBuf,
@@ -108,6 +115,8 @@ struct Runner {
     tpm: Mutex<Option<Arc<Tpm>>>,
     /// What is in the two DVD drives.
     dvds: Mutex<[String; 2]>,
+    /// Bytes of memory and disk in use, as a guest agent says.
+    used: Mutex<VecDeque<f64>>,
     watchers: Mutex<Vec<(u64, Sender<Value>)>>,
     /// USB devices in the VM, and the connections to them.
     usb: Mutex<Vec<(String, std::net::TcpStream)>>,
@@ -254,6 +263,7 @@ pub fn run(folder: &Path) -> Result<()> {
         agent: Arc::default(),
         tpm: Mutex::default(),
         dvds: Mutex::default(),
+        used: Mutex::default(),
         watchers: Mutex::default(),
         usb: Mutex::default(),
         plugged: AtomicU64::default(),
@@ -491,7 +501,7 @@ impl Runner {
             let mut live = self.live.lock().unwrap();
             live.has = (saved.vm.cpus, saved.vm.memory);
             (live.qmp, live.engine, live.disks) = (Some(qmp), Some(handle), Some(disks.clone()));
-            live.status.gpu = gpu && (!saved.vm.is_iso() || saved.vm.virtio);
+            live.status.gpu = gpu && (!saved.vm.is_iso() || saved.vm.virtio && saved.vm.os != "windows");
             live.guest.clone()
         };
         if saved.vm.usb && !saved.job && !saved.usb.is_empty() {
@@ -563,16 +573,32 @@ impl Runner {
 
     /// As long as this engine runs.
     fn follow_agent(&self, guest: &Arc<Guest>) {
+        self.used.lock().unwrap().clear();
+        let mut asked = None::<Instant>;
         while !self.over.load(Relaxed) && Arc::ptr_eq(guest, &self.live.lock().unwrap().guest) {
             let system = self.agent.system().unwrap_or_default();
-            let auto = Saved::load(&self.folder).is_ok_and(|s| !s.auto.is_empty());
+            let saved = Saved::load(&self.folder).unwrap_or_default();
+            let auto = !saved.auto.is_empty();
             let known = !system.is_empty();
+            if known && saved.vm.is_iso() && saved.installed != system && Saved::change(&self.folder, |s| s.installed.clone_from(&system)).is_ok() {
+                self.tell(json!({ "saved": true }));
+            }
             self.set(|s| {
                 s.agent = system;
                 s.task = if auto { "Installing Windows".into() } else { String::new() };
             });
             if auto && known && let Err(e) = self.windows_ready() {
                 self.log.say(&format!("asking Windows how far it is: {e:#}"));
+            }
+            // Not often: each time starts a program in the VM.
+            if known && !auto && !self.watchers.lock().unwrap().is_empty() && asked.is_none_or(|a| a.elapsed() > Duration::from_secs(30)) {
+                asked = Some(Instant::now());
+                let windows = saved.vm.os == "windows";
+                let command = if windows { "$o = Get-CimInstance Win32_OperatingSystem; ($o.TotalVisibleMemorySize - $o.FreePhysicalMemory) * 1024; $d = Get-PSDrive $env:SystemDrive[0]; $d.Used" } else { USED };
+                let numbers = numbers(&self.agent.run(windows, command, Duration::from_secs(20)).unwrap_or_default().0);
+                if numbers.len() == 2 {
+                    *self.used.lock().unwrap() = numbers;
+                }
             }
             std::thread::sleep(Duration::from_secs(5));
         }
@@ -1161,11 +1187,14 @@ impl Runner {
                 bytes("wr_bytes"),
             ];
             if ready && guest.ready() && (second % 5 == 0 || inside.is_empty()) {
-                let (text, _) = guest.run(true, "awk '/MemTotal/{t=$2}/MemAvailable/{print (t-$2)*1024}' /proc/meminfo; df -B1 --output=used / | tail -1").unwrap_or_default();
-                let numbers: VecDeque<f64> = text.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+                let (text, _) = guest.run(true, USED).unwrap_or_default();
+                let numbers = numbers(&text);
                 if numbers.len() == 2 {
                     inside = numbers;
                 }
+            }
+            if !guest.ready() {
+                inside.clone_from(&self.used.lock().unwrap());
             }
             let seconds = last.elapsed().as_secs_f64();
             last = Instant::now();

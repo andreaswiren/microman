@@ -21,4 +21,5 @@ Omarchy starts without its own snapshots and boot menu. The snapshots of {app} d
 
 - It works for 180 days, and must reach the internet within the first 10.
 - The password is kept encrypted by Windows until the installation starts. While it runs, the password is also in the folder `answers` of the VM. Both are removed when it is done.
-- This has not been tried with Microsoft's real files yet.
+- It takes some 10 to 20 minutes. Then sign in as Administrator. The keyboard button in the title bar sends **Ctrl+Alt+Del**.
+- There is no 3D in it. The programs are drawn by the processor.

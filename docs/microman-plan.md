@@ -11,9 +11,9 @@ real Debian VMs. State on 27 December 2026:
 |---|---|
 | Ready-made systems: Debian 13 (LXQt, KDE Plasma, COSMIC), CachyOS (KDE Plasma, COSMIC), Ubuntu 26.04, Omarchy | Bazzite, GNOME on Debian, answer files for ISO files of your own |
 | Hardware of a VM and its live screens | |
-| Windows Server 2025 and 2022 that install themselves: written, not tried with Microsoft's files | |
+| Windows Server 2025 and 2022 that install themselves (with Microsoft's files) | |
 | USB devices through usbipd-win, optional (with made-up devices: disk, mouse, microphone; no real one tried yet) | |
-| Own ISO files with a guided setup, boot order and DVD (with a small test system; no real installer tried yet) | |
+| Own ISO files with a guided setup, boot order and DVD (with a small test system, and Windows Server) | |
 | Limited network over IPv4 and IPv6, with allow-lists, traffic log, statistics, alerts | NAT, bridged and private networks, VLAN, DHCP |
 | Up to 8 network adapters, each with its own IPv4 and IPv6 address | |
 | User name, password, login screen, cloud-init | |
@@ -533,8 +533,8 @@ addresses; they are not offered yet and will use the same sources.
 
 ## TPM, UEFI and Windows 11
 
-Built and tested with a small test system. A real Windows 11 or Windows Server has not
-been installed yet.
+Built and tested with a small test system and with Windows Server 2025 and 2022. A real
+Windows 11 has not been installed yet.
 
 - **The engine** is QEMU 11.2.0 with WINQ-EMU's and our changes. `engine/` builds it.
 - **The TPM** (2.0, from libtpms, which builds on the TCG's code) is a small program of its

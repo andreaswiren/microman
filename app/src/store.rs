@@ -113,6 +113,9 @@ pub struct Saved {
     /// How far a system is that installs itself (windows.rs).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub auto: String,
+    /// What the guest agent said is installed, in a VM made from an ISO file.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub installed: String,
     /// Not a VM of the user: it makes a system (builder.rs).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub job: bool,
@@ -143,6 +146,7 @@ impl Default for Saved {
             usb: vec![],
             headless: false,
             auto: String::new(),
+            installed: String::new(),
             job: false,
         }
     }

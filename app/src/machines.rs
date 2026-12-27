@@ -84,6 +84,15 @@ impl Machine {
         }
     }
 
+    /// What is in it, for people.
+    pub fn system(&self, library: &crate::template::Library) -> String {
+        match library.system(&self.vm.system) {
+            _ if !self.saved.installed.is_empty() => self.saved.installed.clone(),
+            Some(system) => system.name.clone(),
+            None => self.vm.system.clone(),
+        }
+    }
+
     /// The system in it is up, so it can be asked to do things.
     pub fn ready(&self) -> bool {
         self.runs() && !self.vm.is_iso()
@@ -415,10 +424,12 @@ impl Microman {
             && let Ok(mut saved) = Saved::load(&place)
         {
             (saved.vm.name, saved.vm.folder) = (m.saved.vm.name.clone(), m.saved.vm.folder.clone());
-            // Its process may have made the disk larger.
-            if m.vm.disk == m.saved.vm.disk {
-                m.vm.disk = saved.vm.disk;
+            // Its process may have made the disk larger, or finished an installation.
+            // What the user is changing right now stays.
+            macro_rules! follow {
+                ($($what:ident)*) => { $(if m.vm.$what == m.saved.vm.$what { m.vm.$what = saved.vm.$what.clone(); })* };
             }
+            follow!(disk virtio dvd dvd2);
             m.saved = saved;
         }
     }

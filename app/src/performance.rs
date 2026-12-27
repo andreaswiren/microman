@@ -143,7 +143,8 @@ fn graphs(s: Sample, gb: f64) -> Vec<Graph> {
         },
         Graph {
             name: "Memory".into(),
-            now: format!("{:.1} GB of {}", s.memory, amount((gb * 1024.) as u64)),
+            // Nothing in the VM has told how much it uses.
+            now: if s.memory > 0. { format!("{:.1} GB of {}", s.memory, amount((gb * 1024.) as u64)) } else { amount((gb * 1024.) as u64) },
             lines: vec![],
             value: Box::new(|s| [s.memory, 0.]),
             most: Some(gb),

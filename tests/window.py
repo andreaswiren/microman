@@ -33,8 +33,8 @@ class Window(App):
         return bool(json.loads(line).get("ok")) and "label" in line
 
     def labels(self):
-        """All that show. The driver names them when one is missing."""
-        self.p.stdin.write('find label:"nothing has this name"\n'), self.p.stdin.flush()
+        """All that show. The driver names them when one to click is missing."""
+        self.p.stdin.write('click label:"nothing has this name"\n'), self.p.stdin.flush()
         while not (line := self.p.stdout.readline()).startswith("{"):
             assert line, "Microman stopped"
         return line
@@ -825,6 +825,72 @@ def windows_choice():
         check("Linux can be chosen again", w.has("KDE Plasma") and not w.has("Read the terms of Windows Server 2025 evaluation"))
     finally:
         w.end(), clear(w.data)
+
+
+def windows_made(year):
+    """Windows Server installs itself. Needs ISO_FOLDER with Microsoft's ISO file and the drivers. Takes about 20 minutes."""
+    w = Window(shots=f"windows-{year}", settings={"iso_folder": os.path.normpath(os.environ["ISO_FOLDER"]), "check_isos": False})
+    name, begin = "Server", time.time()
+    log = lambda: open(w.folder(name) + "/logs/vm.log", encoding="utf8").read()
+    spent = lambda: f"{(time.time() - begin) / 60:.1f} min"
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600"), w.click("System", f"Windows Server {year}"), w.shot("system")
+        w.do('click label:"Name of the new VM"', f'type "{name}"', "wait 300"), w.click("Login and address")
+        w.do('click label:"Password in the VM"', 'type "Test-Server-1"', 'click label:"Password in the VM again"', 'type "Test-Server-1"', "wait 300"), w.shot("login")
+        w.click("Create VM", wait=1500)
+        assert until(lambda: os.path.exists(w.folder(name) + "/vm.json"), 30), w.labels()
+        w.do("wait 1000"), w.row(0), w.click("Start", wait=500)
+        vm, n = w.inside(name), 0
+        while w.saved(name).get("auto") and time.time() - begin < 2100 and not vm.over:
+            time.sleep(30)
+            n += 1
+            try:
+                vm.ask("engine", command="screendump", arguments={"filename": f"{SHOTS}/windows-{year}/at-{n:02}.ppm"}, timeout=10)
+            except Exception as e:
+                print("  no picture:", str(e)[:100], flush=True)
+        check("Windows installs itself", not w.saved(name).get("auto"), spent() + " " + str(vm.status) + log()[-600:])
+        check("with the drivers", w.saved(name)["vm"]["virtio"] and not w.saved(name)["vm"]["dvd"], w.saved(name)["vm"])
+        check("without the answers and the password", not os.path.exists(w.folder(name) + "/answers") and not w.saved(name)["secret"])
+        ask = lambda text, seconds=90: vm.ask("exec", cmd=text, seconds=seconds, timeout=seconds + 20)[1].strip()
+        time.sleep(20)
+        check("it starts on the fast hardware", until(lambda: "Windows" in vm.status.get("agent", ""), 240), str(vm.status) + log()[-400:])
+        look = {
+            "what it is": ("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion') | % { $_.ProductName + ' ' + $_.EditionID + ' ' + $_.InstallationType }", lambda s: year in s and "ServerStandardEval" in s and s.endswith("Server")),
+            "every device has a driver": ("(Get-PnpDevice -PresentOnly | ? Status -ne OK | % { $_.FriendlyName + ' ' + $_.InstanceId }) -join '; '", lambda s: s == ""),
+            "the disk and network are the fast ones": ("(Get-CimInstance Win32_DiskDrive).Model + ', ' + ((Get-NetAdapter).InterfaceDescription -join ', ')", lambda s: "VirtIO" in s and "Red Hat VirtIO Ethernet" in s),
+            "it reaches the internet": ("(Invoke-WebRequest -UseBasicParsing https://www.microsoft.com -TimeoutSec 30).StatusCode", lambda s: s == "200"),
+            "the answers are gone": ("(Get-ChildItem C:\\Windows\\Panther,C:\\Windows\\System32\\Sysprep -Recurse -Filter *unattend*.xml -EA 0 | ? { Select-String -Quiet -Path $_.FullName -Pattern '<Value>(?!\\*)[^<]' }).FullName", lambda s: s == ""),
+            "nobody is signed in by itself any more": ("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon') | % { \"$($_.AutoAdminLogon) $($_.DefaultPassword)\" }", lambda s: s in ("", "0")),
+            # The first one may stand for another, which is then in the second list.
+            "Swedish is the first keyboard": ("$k='Registry::HKEY_USERS\\.DEFAULT\\Keyboard Layout'; $f=(Get-ItemProperty \"$k\\Preload\").1; $s=(Get-ItemProperty \"$k\\Substitutes\" -EA 0).$f; if ($s) { $s } else { $f }", lambda s: s == "0000041d"),
+            "its firewall is on": ("(Get-NetFirewallProfile).Enabled -join ' '", lambda s: s == "True True True"),
+        }
+        for what, (text, right) in look.items():
+            said = ask(text)
+            check(what, right(said), said)
+        # Signs in as someone at a Swedish keyboard would. The screen follows the window from then on.
+        w.click("Go to Workspace", wait=1000)
+        for keys in "ctrl+alt+delete", *"shift+t e s t slash shift+s e r v e r slash 1 ret".split():
+            vm.ask("engine", command="send-key", arguments={"keys": [{"type": "qcode", "data": k} for k in keys.split("+")]})
+            time.sleep(4 if "delete" in keys else 0.3)
+        check("the password can be typed in Swedish", until(lambda: ask("(Get-Process explorer -EA 0).Count -gt 0") == "True", 60))
+        w.do("wait 15000"), w.shot("workspace")
+        size = ask("(Get-CimInstance Win32_VideoController) | % { \"$($_.CurrentHorizontalResolution) $($_.CurrentVerticalResolution)\" }")
+        check("its screen fills the window", size not in ("1280 800", "1024 768", ""), size)
+        services = ask("(Get-Service vgpusrv,Audiosrv,QEMU-GA).Status -join ' '")
+        check("the services for screen, sound and agent run", services == "Running Running Running", services)
+        used = vm.status["stats"]
+        check("its memory and disk in use are known", 0.5 < used["memory"] < 8 and 5 < used["disk_used"] < 40, used)
+        w.row(0)
+        check("the page has no DVD to eject", not w.has("Eject the DVD of Server"), w.labels())
+        check("its name is that of what is installed", year in w.saved(name).get("installed", ""), w.saved(name).get("installed"))
+        w.row(0), w.click("Summary"), w.shot("page")
+        print("disk:", os.path.getsize(w.disk(name)) >> 20, "MB,", spent())
+        vm.ask("shutdown")
+        check("it shuts down", until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 120))
+    finally:
+        # For a closer look, the VM can be left running.
+        os.environ.get("KEEP_VM") or (w.end(), clear(w.data))
 
 
 def ubuntu():
@@ -2079,7 +2145,7 @@ def overview():
         w.close(), clear(w.data)
 
 
-PARTS = {"usb": usb, "overview": overview, "speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "plasma": plasma, "cachyos": cachyos, "cachyos_cosmic": cachyos_cosmic, "debian_cosmic": debian_cosmic, "omarchy": omarchy, "ubuntu": ubuntu, "winserver": windows_choice, "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
+PARTS = {"usb": usb, "overview": overview, "speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "plasma": plasma, "cachyos": cachyos, "cachyos_cosmic": cachyos_cosmic, "debian_cosmic": debian_cosmic, "omarchy": omarchy, "ubuntu": ubuntu, "winserver": windows_choice, "windows2025": lambda: windows_made("2025"), "windows2022": lambda: windows_made("2022"), "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

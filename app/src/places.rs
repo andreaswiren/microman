@@ -364,7 +364,7 @@ impl Microman {
         };
         let place = |key: &str| path(&self.settings.folders, self.side_folder(key));
         for (i, m) in self.machines.iter().enumerate() {
-            let system = self.library.system(&m.vm.system).map_or(m.vm.system.clone(), |s| s.name.clone());
+            let system = m.system(&self.library);
             let kind = if m.vm.master { "Master templates" } else { "VMs" };
             add(kind, &m.vm.name, place(&vm_key(&m.vm.name)), &system, if m.vm.master { "layers" } else { "monitor" }, Goal::Page(Page::Vm(i)));
         }

@@ -71,7 +71,7 @@ No system comes with it. At the first start Microman offers to download Alpine L
 - **Windows only.** Linux is possible later and would bring deb and rpm packages.
   macOS is further away.
 - **New.** Version 0.1 has been tested on one PC. Keep backups of what matters.
-- **Not tried yet:** installing real Windows 11 or Windows Server from an ISO file, a real USB device, remote
+- **Not tried yet:** installing real Windows 11 from an ISO file, a real USB device, remote
   desktops on a real Windows server, and files over Windows file sharing.
 - Only the Limited network works. NAT, bridged and private networks can be prepared, but
   do nothing yet.

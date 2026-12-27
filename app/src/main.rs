@@ -547,6 +547,9 @@ impl Microman {
             self.apps.reset();
         }
         self.leave_isos();
+        if matches!(page, Page::Isos | Page::New) {
+            self.adopt_isos();
+        }
         self.terminals.expected = false;
         if page == Page::Templates {
             self.read_templates(cx);
@@ -885,8 +888,12 @@ impl Microman {
             })
             .context_menu(self.vm_menu(i, cx));
 
-        let system_name = system.map_or(vm.system.clone(), |s| s.name.clone());
-        let desktop_name = desktop.map_or(vm.desktop.clone(), |d| format!("{} {}", d.name, d.version).trim().to_owned());
+        let system_name = m.system(&self.library);
+        let desktop_name = match desktop {
+            _ if !m.saved.installed.is_empty() => String::new(),
+            Some(d) => format!("{} {}", d.name, d.version).trim().to_owned(),
+            None => vm.desktop.clone(),
+        };
         let backups = self.backups(i, cx);
         let (snapshots, family, folder) = (self.snapshots(i, cx), self.family(i, cx), self.folder_of(i, cx));
         let (sealed, seal, about) = self.sealed(m);
