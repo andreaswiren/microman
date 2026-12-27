@@ -1,13 +1,59 @@
 #!/bin/sh
 # Opens a Windows program or installer: windows-app setup.exe
-[ $# -gt 0 ] || { echo "windows-app FILE.exe | FILE.msi | FILE.bat | FILE.lnk"; exit 1; }
+#
+# With Proton, if the VM has it, otherwise with Wine from Debian.
+#   windows-app --wine FILE   with Wine, also if Proton is there
+#   windows-app --setup       fetches Proton, or a newer one once a month
+tools="$HOME/.local/share/Steam/compatibilitytools.d"
+newest() { ls -d "$tools"/GE-Proton*/ 2>/dev/null | sort -V | tail -1; }
+proton() {
+  export GAMEID=umu-default STORE=none PROTON_VERB=run PROTON_USE_XALIA=0
+  export WINEPREFIX="$HOME/.local/share/windows-apps"
+  # Its Direct3D for games needs a graphics card with Vulkan.
+  [ -n "$(3d | grep 'graphics card$')" ] || export PROTON_USE_WINED3D=1
+  3d umu-run "$@"
+}
+
+if [ "$1" = --setup ]; then
+  old=$(newest)
+  [ -n "$old" ] && [ -z "$(find "$old" -maxdepth 0 -mtime +30)" ] && exit 0
+  # Not under a program that is using it.
+  [ -n "$old" ] && pgrep -u "$(id -u)" -x wineserver >/dev/null && exit 0
+  echo "Fetching Proton and what it runs in, about 850 MB"
+  PROTONPATH=GE-Proton proton wineboot -u || exit 1
+  new=$(newest)
+  [ -n "$new" ] || exit 1
+  touch "$new"
+  for dir in "$tools"/GE-Proton*/; do
+    [ "$dir" = "$new" ] || rm -rf "$dir"
+  done
+  exit 0
+fi
+
+with=
+[ "$1" = --wine ] && { with=wine; shift; }
+[ $# -gt 0 ] || { echo "windows-app [--wine] FILE.exe | FILE.msi | FILE.bat | FILE.lnk"; exit 1; }
 file=$(realpath -- "$1") || exit 1
 shift
+cd "$(dirname -- "$file")" || exit 1
+if [ -z "$with" ] && command -v umu-run >/dev/null; then
+  PROTONPATH=$(newest)
+  if [ -z "$PROTONPATH" ]; then
+    notify-send -a "Windows apps" -i application-x-ms-dos-executable "Windows apps" "Fetching Proton, about 850 MB. This takes a few minutes." 2>/dev/null
+    "$0" --setup || exit 1
+    PROTONPATH=$(newest)
+  fi
+  export PROTONPATH="${PROTONPATH%/}" UMU_RUNTIME_UPDATE=0
+  case $(printf %s "$file" | tr A-Z a-z) in
+    *.exe) proton "$file" "$@" ;;
+    *) proton start /unix "$file" "$@" ;;
+  esac
+  exit
+fi
 export WINEDEBUG="${WINEDEBUG:--all}"
 if [ ! -d "${WINEPREFIX:-$HOME/.wine}" ]; then
   notify-send -i wine "Windows apps" "Getting ready for the first time. This takes up to a minute." 2>/dev/null
   # Without the questions about Mono and Gecko, which come from outside Debian.
   WINEDLLOVERRIDES="mscoree,mshtml=" 3d wine wineboot --init
 fi
-cd "$(dirname -- "$file")" || exit 1
 exec 3d wine start /unix "$file" "$@"

@@ -5,3 +5,4 @@ application/vnd.microsoft.portable-executable=windows-app.desktop
 application/x-msi=windows-app.desktop
 application/x-ms-shortcut=windows-app.desktop
 application/x-bat=windows-app.desktop
+application/vnd.android.package-archive=android-app.desktop

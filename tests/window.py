@@ -1036,7 +1036,7 @@ def apps():
         check("the list is searched", w.has("App OpenVPN") and not w.has("App LibreOffice"))
         w.do("key ctrl-a", "key backspace", "wait 200"), w.click("Category Browsers"), w.shot("category")
         check("a category shows its apps", w.has("App Firefox ESR") and not w.has("App LibreOffice"))
-        w.click("Category All apps"), w.click("App Google Chrome"), w.shot("chrome")
+        w.click("Category All apps"), w.do('click label:"Search apps, packages or sources"', 'type "google chr"', "wait 300"), w.click("App Google Chrome"), w.shot("chrome")
         w.click("Edit app"), field("Setup commands", "google-chrome --version"), w.shot("edit"), w.click("Save app", wait=700), w.shot("changed")
         check("a change is kept", [(a["id"], a["setup"]) for a in own()] == [("chrome", "google-chrome --version")], own())
         w.click("Undo my changes to the app", wait=600), w.sure("Undo changes")
@@ -1268,6 +1268,46 @@ def isos():
         w.close(), m.server.shutdown(), clear(w.data)
 
 
+def chooser():
+    """Choosing apps for a VM, with hundreds of them."""
+    data = tempfile.mkdtemp(prefix="mm-")
+    os.makedirs(data + "/VMs/Many")
+    subprocess.run([test_system() + "/engine-test/bin/qemu-img.exe", "create", "-q", "-f", "qcow2", data + "/VMs/Many/disk.qcow2", "1G"], check=True)
+    vm = {"name": "Many", "cpus": 2, "memory": 2048, "disk": 20, "apps": ["firefox", "libreoffice", "forticlient"], "networks": ["Limited"]}
+    json.dump({"synced": ["firefox", "libreoffice", "forticlient"], "first": [], "vm": vm}, open(data + "/VMs/Many/vm.json", "w"))
+    kinds = ["Games", "Science", "Music", "Development", "Office"]
+    more = [{"id": f"tool-{n}", "name": f"Tool {n:03}", "about": f"Something for {kinds[n % 5].lower()}", "category": kinds[n % 5], "icon": "package", "packages": [f"tool{n}"]} for n in range(400)]
+    w = Window(data=data, shots="chooser", settings={"apps": more})
+    apps = lambda: w.saved("Many")["vm"]["apps"]
+    search = lambda text: w.do('click label:"Search apps, packages or sources"', "key ctrl-a", f'type "{text}"', "wait 300")
+    try:
+        w.row(0), w.click("Apps", wait=700), w.shot("list")
+        check("hundreds of apps, of which only those on the screen are made", w.has("App 1Password") and not w.has("App Tool 300"))
+        search("tool 30"), w.shot("search")
+        check("the search finds one far down", w.has("App Tool 300") and not w.has("App 1Password"))
+        w.do("key down", "key down", "key enter", "wait 300"), w.shot("keys")
+        check("the arrow keys and Enter choose", w.has("Undo Tool 301") or w.has("Undo Tool 302"))
+        search("office"), w.shot("office")
+        w.click("App LibreOffice"), search("fortic"), w.click("App FortiClient 7.4", "About FortiClient 7.4"), w.shot("about")
+        check("two that exclude each other are swapped", w.has("Undo FortiClient") and w.has("Undo FortiClient 7.4"))
+        check("the details show beside the list", w.has("Close the details"))
+        w.click("Close the details"), w.do('click label:"Search apps, packages or sources"', "key ctrl-a", "key backspace", "wait 300")
+        w.click("Category Science"), w.shot("category")
+        check("a category shows its apps", w.has("App Tool 001") and not w.has("App Tool 002"))
+        w.click("Category All apps", "Changes 4"), w.shot("changes")
+        check("the changes can be listed", w.has("App LibreOffice") and w.has("App FortiClient 7.4") and not w.has("App 1Password"))
+        w.click("Undo LibreOffice"), check("one of them can be undone", not w.has("App LibreOffice"))
+        w.click("Apply", wait=700), w.shot("applied")
+        now = apps()
+        check("Apply keeps the choice", "libreoffice" in now and "forticlient-7-4" in now and "forticlient" not in now and len(now) == 4, now)
+        w.click("All", wait=300)
+        for _ in range(10): w.do("scroll 800 700 0 -900", "wait 30")
+        w.shot("scrolled")
+        check("the list scrolls to its later apps", not w.has("App 1Password"))
+    finally:
+        w.close(), clear(data)
+
+
 def windows():
     """Apps for a Windows VM, on its page and on those of the apps."""
     data = tempfile.mkdtemp(prefix="mm-")
@@ -1278,12 +1318,12 @@ def windows():
     w = Window(data=data, shots="windows")
     try:
         w.row(0), w.click("After install", wait=700), w.shot("page")
-        check("apps can be picked", w.has("Unity Hub") and w.has("Godot") and not w.has("Sculta"))
-        w.click("Godot", "Unity Hub", wait=500), w.do("scroll 800 600 0 -900", "wait 400"), w.shot("picked")
-        check("the command shows", w.has("winget install --exact GodotEngine.GodotEngine Unity.UnityHub") or w.has("Copy the winget command"))
+        check("apps can be picked", w.has("App Godot") and w.has("App GitHub CLI") and not w.has("App ArtCraft launcher"))
+        w.click("App Godot", "App GitHub CLI", wait=500), w.do("scroll 800 300 0 -900", "wait 400"), w.shot("picked")
+        check("the command shows", w.has("winget install --exact GodotEngine.GodotEngine GitHub.cli") or w.has("Copy the winget command"))
         w.click("Install the apps in the VM", "Type it in the VM", wait=500)
         check("a VM that is off is not started", not os.path.exists(data + "/VMs/Win/logs/vm.log"))
-        w.click("Godot", "Unity Hub", wait=500)
+        w.do("scroll 800 300 0 -900", "wait 300"), w.click("Undo Godot", "Undo GitHub CLI", wait=500)
         check("and it goes with the last app", not w.has("Copy the winget command"))
         w.click("Go to Apps", wait=600), w.do('click label:"Search apps, packages or sources"', 'type "godot"', "wait 400"), w.click("App Godot", wait=600), w.shot("app")
     finally:
@@ -1333,7 +1373,7 @@ def two():
         [v.stop() for v in vms.values()], clear(data)
 
 
-PARTS = {"windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
+PARTS = {"chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

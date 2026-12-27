@@ -4,6 +4,10 @@
 
 Tick apps when you make a VM, or later on the VM's page under **Apps**.
 
+- Search by name, package or what it is for. **Up**, **Down** and **Enter** choose without the mouse.
+- **Chosen** and **Changes** show only those. The line below the list undoes one change at a time. Nothing happens before **Apply**.
+- The information button shows where an app comes from and what to know before you add it.
+
 ## 3D programs
 
 Blender, Bambu Studio and SolidCraft draw in 3D. Turn on **3D for programs such as Blender** on the VM's page under **Copying and sharing**, then start the VM again. They then use your PC's graphics card. Without it the processor draws, which is much slower.
@@ -14,9 +18,32 @@ The VM then reaches much more of the graphics driver, so a hole in the driver co
 
 ## Windows programs
 
-Add **Windows apps** to a Debian VM. Then double-click an .exe, .msi, .bat or .lnk file in the VM, or run `windows-app setup.exe`. The first time takes up to a minute.
+Add one of these to a Debian VM. Then double-click an .exe, .msi, .bat or .lnk file in the VM, or run `windows-app setup.exe`.
 
-It uses Wine, which runs many Windows programs but not all. Drivers, games with anti-cheat and many programs that check their licence do not work. For those, make a real Windows VM from an ISO file.
+- **Windows apps and games (Proton)** runs the most. It is Wine with faster and more complete Direct3D, made for games. It fetches about 850 MB. Turn on 3D for the VM, or Direct3D is slow.
+- **Windows apps (Wine)** is smaller and comes from Debian.
+
+With both, Proton is used. `windows-app --wine setup.exe` uses Wine instead. Each has its own C: drive.
+
+Drivers, games with anti-cheat and many programs that check their licence do not work. For those, make a real Windows VM from an ISO file.
+
+For Proton, the VM's Vulkan driver comes from Debian backports, which has a newer one. It goes back when you remove the app. The C: drive stays, in `~/.local/share/windows-apps`.
+
+## Android apps
+
+Add **Android apps (Waydroid)** and give the VM at least 4 GB of memory. Open **Android** in the menu, or double-click an .apk file to install it. Android's apps also show in the VM's own menu.
+
+- Closing the window turns Android off.
+- There is no Google Play. Apps made only for ARM phones do not work.
+- Android reaches the internet over IPv4 only, and not your own network.
+- Copy and paste does not reach into Android.
+- When you remove the app, its files stay in `~/.local/share/waydroid`. Delete that folder if you do not want them.
+
+## macOS programs
+
+**macOS command-line tools (Darling)** runs macOS programs without windows. Open a terminal in the VM and run `mac-app` for a macOS shell, or `mac-app FILE` for a program, a script or a .pkg.
+
+It is experimental. Mac apps with windows do not work in Darling yet.
 
 ## Add an app
 

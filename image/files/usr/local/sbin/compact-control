@@ -21,6 +21,7 @@ Replies: {"id":n,"out":"text"} any number of times, then {"id":n,"rc":0,...}
 import base64
 import contextlib
 import fcntl
+import glob
 import hashlib
 import ipaddress
 import json
@@ -45,6 +46,7 @@ STATE = "/var/lib/compact-lxqt/packages.json"
 # Apps from release pages: what to update them from, and which version is here.
 APPS = "/var/lib/compact-lxqt/apps.json"
 ARCHIVES = "/opt/compact-apps"
+BACKPORTS = "/etc/apt/sources.list.d/compact-backports.sources"
 MENU = "/usr/local/share/applications"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LANG": "C.UTF-8",
        "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}
@@ -443,6 +445,14 @@ class Request:
                     if commands(d):
                         remove_archive(d)
                     remove_menu(d)
+                    for path in [f for p in d.get("leaves", []) for f in glob.glob(p.replace("~", desktop().pw_dir, 1))]:
+                        if os.path.islink(path):
+                            os.remove(path)
+                        else:
+                            shutil.rmtree(path, ignore_errors=True)
+                    if d.get("backports"):
+                        forget_repo(d)
+                        leave_backports(self, d, [w for w in want.values() if w["id"] in state])
                     others = {p for w in want.values() for p in w.get("needs", [])}
                     old = [p for p in load(APPS).get(d["id"], {}).get("added", []) if p not in others]
                     if old:
@@ -495,6 +505,10 @@ def checked(d):
     for name in [*commands(d), *d.get("defaults", {})]:
         if not NAME.match(name):
             raise Failed(f"{d['id']}: invalid file name")
+    if not all(NAME.match(p) for p in d.get("backports", [])):
+        raise Failed(f"{d['id']}: invalid package name")
+    if not all(re.fullmatch(r"(/var/lib/|/usr/local/bin/|~/\.local/share/)[A-Za-z0-9][A-Za-z0-9./-]*\*?", p) and ".." not in p for p in d.get("leaves", [])):
+        raise Failed(f"{d['id']}: invalid leftover")
     rel = d.get("release")
     if rel:
         if ("github" in rel) == ("manifest" in rel) or not GITHUB.match(rel.get("github", "a/b")) or not HTTPS.match(rel.get("manifest", "https://a/")):
@@ -527,6 +541,24 @@ def installed(pkg):
     return r.stdout == "installed"
 
 
+def here(names, version=""):
+    """Those that are installed, each with its architecture."""
+    if not names:
+        return []
+    out = subprocess.run(["dpkg-query", "-W", "-f", "${binary:Package} ${Version} ${db:Status-Status}\\n", *names], env=ENV, capture_output=True, text=True).stdout
+    return [f[0] for f in map(str.split, out.splitlines()) if f[-1] == "installed" and version in f[1]]
+
+
+@contextlib.contextmanager
+def same_marks(names):
+    """What nobody asked for by name still goes when nothing needs it."""
+    out = subprocess.run(["apt-mark", "showmanual"], env=ENV, capture_output=True, text=True).stdout.split()
+    auto = [n for n in names if n.removesuffix(":amd64") not in out]
+    yield
+    if auto:
+        subprocess.run(["apt-mark", "auto", *auto], env=ENV, capture_output=True)
+
+
 def repo_files(d):
     i = d["id"]
     return {"key": f"/etc/apt/keyrings/pkg-{i}.gpg", "src": f"/etc/apt/sources.list.d/pkg-{i}.sources",
@@ -537,6 +569,48 @@ def forget_repo(d):
     for f in repo_files(d).values():
         if os.path.exists(f):
             os.remove(f)
+
+
+def add_backports(d):
+    """Newer versions of these packages, and of nothing else, from Debian's own backports."""
+    with open("/etc/os-release", encoding="utf-8") as f:
+        codename = re.search(r"(?m)^VERSION_CODENAME=([a-z]+)$", f.read())[1]
+    write(BACKPORTS, f"""Types: deb
+URIs: https://deb.debian.org/debian
+Suites: {codename}-backports
+Components: main
+Architectures: amd64 i386
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+""")
+    names = " ".join(p + ":any" for p in d["backports"])
+    write(repo_files(d)["pin"], f"Package: {names}\nPin: release n={codename}-backports\nPin-Priority: 500\n")
+    write(repo_files(d)["upd"], f'Unattended-Upgrade::Origins-Pattern {{ "origin=Debian Backports,codename={codename}-backports"; }};\n')
+
+
+def leave_backports(req, d, others):
+    """Back to Debian's usual versions, which get its security updates."""
+    names = [p for p in d["backports"] if not any(p in o.get("backports", []) for o in others)]
+    if not any(o.get("backports") for o in others) and os.path.exists(BACKPORTS):
+        os.remove(BACKPORTS)
+    newer = here(names, "~bpo")
+    if newer:
+        pin = "/etc/apt/preferences.d/99-leave-backports"
+        write(pin, f"Package: {' '.join(p + ':any' for p in names)}\nPin: release l=Debian\nPin-Priority: 1001\n")
+        try:
+            req.run(APT + ["update"])
+            with same_marks(newer):
+                req.run(APT + ["install", "--allow-downgrades"] + newer)
+        finally:
+            os.remove(pin)
+
+
+def refresh(req, d):
+    """Its own command that fetches the rest, and later what is newer."""
+    step = d.get("refresh")
+    if step:
+        user = step.get("as") == "user"
+        prefix = ["runuser", "-u", desktop().pw_name, "--"] if user else []
+        req.run(prefix + step["run"], {**ENV, "PATH": "/usr/local/bin:" + ENV["PATH"], "HOME": desktop().pw_dir if user else "/root"})
 
 
 def pinned_key(fingerprint, url, inline=None):
@@ -578,7 +652,14 @@ def newest(d):
             raise Failed("the download address is not https")
         return m["version"], m["url"], ("sha512", m["sha512"].lower())
     # The newest that is not marked as a pre-release.
-    m = json.loads(fetch(f"https://api.github.com/repos/{rel['github']}/releases/latest", 8 << 20))
+    try:
+        m = json.loads(fetch(f"https://api.github.com/repos/{rel['github']}/releases/latest", 8 << 20))
+    except urllib.error.HTTPError as e:
+        # 60 questions an hour, for everything behind the same address together.
+        if e.code not in (403, 429) or e.headers.get("X-RateLimit-Remaining") != "0":
+            raise
+        until = time.strftime("%H:%M", time.localtime(int(e.headers.get("X-RateLimit-Reset") or 0) + 59))
+        raise Failed(f"GitHub answers no more questions from your internet address until {until}. Try again then")
     found = [a for a in m["assets"] if re.fullmatch(rel["asset"], a["name"])]
     if len(found) != 1:
         raise Failed(f"release {m['tag_name']} has {len(found)} files matching {rel['asset']}")
@@ -631,21 +712,27 @@ def install(req, d):
     if d.get("repo"):
         add_repo(req, d)
         sources.add(os.path.basename(repo_files(d)["src"]))
+    if d.get("backports"):
+        add_backports(d)
+        sources.add(os.path.basename(BACKPORTS))
     needs = [p for p in d.get("needs", []) if not installed(p)]
-    if needs:
+    # What the VM has already becomes the newer version too.
+    older = here(d.get("backports", []))
+    if needs or older:
         if any(p.endswith(":i386") for p in needs):
             req.run(["dpkg", "--add-architecture", "i386"])
         req.run(APT + ["update"])
-        req.run(APT + ["install"] + needs)
+        with same_marks(older):
+            req.run(APT + ["install"] + needs + older)
     if d.get("release"):
         install_release(req, d, needs)
     else:
         req.run(APT + ["update"])
         req.run(APT + ["install"] + d["packages"])
         add_menu(d)
-        if needs:
+        if needs or d.get("refresh"):
             apps = load(APPS)
-            apps[d["id"]] = {"added": needs}
+            apps[d["id"]] = {"added": needs or apps.get(d["id"], {}).get("added", []), **({"entry": d} if d.get("refresh") else {})}
             save(APPS, apps)
     # A package that adds its own repository would widen what can be installed.
     for name in set(os.listdir("/etc/apt/sources.list.d")) - sources:
@@ -656,13 +743,31 @@ def install(req, d):
         for argv in step["run"]:
             prefix = ["runuser", "-u", desktop().pw_name, "--"] if as_user else []
             req.run(prefix + argv, {**ENV, "HOME": desktop().pw_dir} if as_user else ENV)
+    refresh(req, d)
 
 
 def install_release(req, d, added=()):
     os.makedirs("/var/cache/compact-lxqt", exist_ok=True)
     with tempfile.TemporaryDirectory(dir="/var/cache/compact-lxqt") as folder:
         version, path = download(req, d, folder)
-        if d["packages"]:
+        if d["packages"] and is_zip(path):
+            # Several packages in one file. Only those that are asked for.
+            wanted = {}
+            with zipfile.ZipFile(path) as z:
+                for i in z.infolist():
+                    file = os.path.basename(i.filename)
+                    name = file.split("_")[0]
+                    if file.endswith(".deb") and name in d["packages"]:
+                        wanted[name] = os.path.join(folder, file)
+                        with z.open(i) as src, open(wanted[name], "wb") as to:
+                            shutil.copyfileobj(src, to)
+            for p in d["packages"]:
+                if p not in wanted or subprocess.run(["dpkg-deb", "-f", wanted[p], "Package"], env=ENV, capture_output=True, text=True, check=True).stdout.strip() != p:
+                    raise Failed(f"the package {p} is not in the download")
+            os.chmod(folder, 0o755)
+            req.run(APT + ["update"])
+            req.run(APT + ["install", "--allow-downgrades", *wanted.values()])
+        elif d["packages"]:
             name = subprocess.run(["dpkg-deb", "-f", path, "Package"], env=ENV, capture_output=True, text=True, check=True).stdout.strip()
             if [name] != d["packages"]:
                 raise Failed(f"the download is the package {name}, expected {d['packages'][0]}")
@@ -680,7 +785,7 @@ def install_release(req, d, added=()):
                 req.run(["unsquashfs", "-q", "-n", "-no-xattrs", "-f", "-o", str(after_program(path)), "-d", new, path])
                 req.run(["chown", "-R", "root:root", new])
                 req.run(["chmod", "-R", "u=rwX,go=rX", new])
-            elif zipfile.is_zipfile(path):
+            elif is_zip(path):
                 with zipfile.ZipFile(path) as z:
                     z.extractall(new)
             else:
@@ -701,6 +806,12 @@ def install_release(req, d, added=()):
     apps[d["id"]] = {"version": version, "entry": d, "added": added}
     save(APPS, apps)
     req.say(f"{d['name']} {version} is installed")
+
+
+def is_zip(path):
+    """By its start: a tar with a zip as its last file looks like one from the end."""
+    with open(path, "rb") as f:
+        return f.read(4) == b"PK\x03\x04"
 
 
 def after_program(path):
@@ -779,6 +890,9 @@ def update_apps(req):
             continue  # Debian's updates take care of it.
         try:
             d = checked(app["entry"])
+            refresh(req, d)
+            if "release" not in d:
+                continue
             version = newest(d)[0]
             if version == app["version"]:
                 req.say(f"{d['name']} {version} is the newest")

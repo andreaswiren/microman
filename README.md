@@ -53,7 +53,9 @@ No system comes with it. At the first start Microman offers to download Alpine L
 - **Access for programs (MCP)**, off by default, with limits for each program.
 - **Templates** for systems, networks, apps and VMs.
 - **Fullscreen** with Ctrl+Alt+Enter, and 3D on the graphics card for Blender, Godot and others.
-- **Windows programs** in the Debian VMs with Wine, and app installs in Windows VMs with winget.
+- **Windows programs and games** in the Debian VMs with Proton or Wine, **Android apps** with
+  Waydroid, and macOS command-line programs with Darling.
+- **App installs** in Windows VMs with winget.
 
 ![Files of a server next to its terminal](docs/screenshots/readme-ssh.png)
 

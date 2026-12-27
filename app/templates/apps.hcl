@@ -131,11 +131,32 @@ app "unity" {
   packages = ["unityhub"]
 }
 
+app "windows-proton" {
+  name     = "Windows apps and games (Proton)"
+  icon     = "app-window"
+  source   = "GitHub releases of umu-launcher and GE-Proton"
+  packages = []
+}
+
 app "windows-apps" {
-  name     = "Windows apps"
+  name     = "Windows apps (Wine)"
   icon     = "app-window"
   source   = "Debian (Wine)"
   packages = ["wine", "wine64", "libnotify-bin"]
+}
+
+app "android-apps" {
+  name     = "Android apps (Waydroid)"
+  icon     = "smartphone"
+  source   = "Debian backports, Android from waydro.id"
+  packages = ["waydroid", "weston", "libnotify-bin"]
+}
+
+app "macos-tools" {
+  name     = "macOS command-line tools (Darling)"
+  icon     = "terminal"
+  source   = "GitHub release, darlinghq/darling"
+  packages = ["darling-core", "darling-system", "darling-cli-gui-common", "darling-cli-python2-common", "darling-cli"]
 }
 
 app "pdfcraft" {

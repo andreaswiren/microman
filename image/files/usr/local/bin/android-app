@@ -1,0 +1,99 @@
+#!/bin/sh
+# Android in a window: android-app [FILE.apk | PACKAGE]
+#
+# Waydroid needs Wayland, which this desktop is not, so Weston gives it a
+# window. /usr/local/bin/waydroid leads here too, which makes the menu
+# entries that Waydroid adds for its apps work.
+#   android-app --setup   as root: fetches Android, or a newer one
+real=/usr/bin/waydroid
+export WAYLAND_DISPLAY=android
+run="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+log="$run/android.log"
+
+say() { notify-send -a Android -i waydroid "Android apps" "$1" 2>/dev/null; }
+
+setup() {
+  ln -sf android-app /usr/local/bin/waydroid
+  if [ ! -e /var/lib/waydroid/images/system.img ]; then
+    echo "Fetching Android, about 1 GB"
+    $real init -s VANILLA
+  elif ! pgrep -x weston >/dev/null; then
+    # Not under a session that is running.
+    $real upgrade
+  fi
+}
+
+keyboard() {
+  # Android has a keyboard setting of its own. The number is Waydroid's keyboard.
+  case $1 in
+    se*) name=swedish ;;
+    *) name=english_us ;;
+  esac
+  mkdir -p "$HOME/.local/share/waydroid/data/system" && cat >"$HOME/.local/share/waydroid/data/system/input-manager-state.xml" <<X
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<input-manager-state><input-devices><input-device descriptor="248b7bc701fffde6eccdbead7f6d171589e957cc"><keyboard-layout descriptor="com.android.inputdevices/com.android.inputdevices.InputDeviceReceiver/keyboard_layout_$name" current="true" /></input-device></input-devices></input-manager-state>
+X
+}
+
+window() {
+  # As large as the desktop allows, with its keyboard.
+  set -- $(xprop -root _NET_WORKAREA | sed 's/.*= //; s/,//g')
+  layout=$(setxkbmap -query | sed -n 's/^layout: *//p')
+  printf '[core]\nidle-time=0\n[keyboard]\nkeymap_layout=%s\n' "$layout" >"$run/android.ini"
+  keyboard "$layout"
+  weston --config="$run/android.ini" --backend=x11 --width=$(($3 - 10)) --height=$(($4 - 40)) --shell=kiosk-shell.so --socket=$WAYLAND_DISPLAY
+  # Closing the window turns Android off.
+  $real session stop
+}
+
+start() {
+  pgrep -u "$(id -u)" -x weston >/dev/null && return
+  say "Android is starting. The first time takes a minute."
+  window >"$log" 2>&1 </dev/null &
+  for i in $(seq 100); do
+    pgrep -u "$(id -u)" -x weston >/dev/null && [ -S "$run/$WAYLAND_DISPLAY" ] && break
+    sleep 0.1
+  done
+  sleep 0.5
+  for id in $(xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do
+    xprop -id "$id" WM_CLASS | grep -q weston && xprop -id "$id" -f _NET_WM_NAME 8u -set _NET_WM_NAME Android
+  done
+  $real show-full-ui >>"$log" 2>&1 </dev/null &
+}
+
+ready() {
+  late=0
+  for i in $(seq 180); do
+    if [ "$($real prop get sys.boot_completed 2>/dev/null </dev/null | tail -1)" = 1 ]; then
+      # Its home screen comes a little later, and would cover the app.
+      grep -q "is ready" "$log" && return
+      late=$((late + 1))
+      [ $late -gt 25 ] && return
+    fi
+    pgrep -u "$(id -u)" -x weston >/dev/null || return 1
+    sleep 1
+  done
+  return 1
+}
+
+[ "$1" = --setup ] && { setup; exit; }
+if [ "$(basename "$0")" = waydroid ]; then
+  case "$1 $2" in
+    " " | "show-full-ui "* | "first-launch "*) set -- ;;
+    "app install" | "app launch") shift 2 ;;
+    *) exec $real "$@" ;;
+  esac
+fi
+start
+[ $# -gt 0 ] || exit 0
+ready || { say "Android did not start. See $log"; exit 1; }
+case $1 in
+  *.apk | *.APK)
+    if $real app install "$(realpath -- "$1")" >>"$log" 2>&1; then
+      say "$(basename "$1") is installed."
+    else
+      say "$(basename "$1") was not installed. Apps made only for ARM phones do not work."
+      exit 1
+    fi ;;
+  *) $real app launch "$1" >>"$log" 2>&1 ;;
+esac

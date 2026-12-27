@@ -11,7 +11,7 @@ use crate::look::{card, row, tab, tabs, value};
 use crate::pages::choose;
 use crate::sizes::amount;
 use crate::template::{ISO, Vm};
-use crate::{Microman, Page, apps, folder, hardware, icon, machines, note, page, section, seen};
+use crate::{Microman, Page, folder, hardware, icon, machines, note, page, section, seen};
 
 /// Name and picture of each step. "Apps" is only for systems of ours.
 const STEPS: [(&str, &str); 6] =
@@ -254,15 +254,11 @@ impl Microman {
         let t = cx.theme().clone();
         let source = self.machine(&self.draft.clone_of).map(|m| &m.vm);
         let has = source.map(|s| s.apps.clone()).unwrap_or_default();
-        let toggle: apps::Toggle = std::rc::Rc::new(|this, id, cx| {
-            let apps = &mut this.draft.apps;
-            match apps.iter().position(|a| a == id) {
-                Some(i) => drop(apps.remove(i)),
-                None => apps.push(id.to_owned()),
-            }
+        let toggle: crate::chooser::Toggle = std::rc::Rc::new(|this, id, cx| {
+            crate::chooser::tick(&mut this.draft.apps, id);
             cx.notify();
         });
-        let list = self.app_list("new-apps", Some((&self.draft.apps, toggle)), &has, cx);
+        let list = self.app_list("new-apps", Some(crate::chooser::Pick { chosen: &self.draft.apps, had: &[], toggle, windows: false }), &has, 400., cx);
         let names: Vec<_> = has.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
         section("Apps", &t).when(!names.is_empty(), |d| d.child(note(format!("Already has {}.", names.join(", ")), &t))).child(list)
     }

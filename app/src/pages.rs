@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hcl::Value;
 
+use crate::chooser::Pick;
 use crate::sure::sure;
 use crate::look::{card, row, tall};
 use crate::machines::{Engine, Machine, size, when};
@@ -164,28 +165,20 @@ impl Microman {
         let m = &self.machines[i];
         let name = m.vm.name.clone();
         let chosen = self.chosen_apps.as_ref().filter(|(n, _)| *n == name).map_or(&m.vm.apps, |(_, apps)| apps);
-        let names = |ids: Vec<&String>| ids.iter().map(|id| self.library.app(id).map_or(id.as_str(), |a| &a.name)).collect::<Vec<_>>().join(", ");
-        let add = names(chosen.iter().filter(|a| !m.vm.apps.contains(a)).collect());
-        let drop = names(m.vm.apps.iter().filter(|a| !chosen.contains(a)).collect());
+        let nothing = chosen.iter().all(|a| m.vm.apps.contains(a)) && m.vm.apps.iter().all(|a| chosen.contains(a));
         let vm = name.clone();
-        let toggle: crate::apps::Toggle = std::rc::Rc::new(move |this, id, cx| {
+        let toggle: crate::chooser::Toggle = std::rc::Rc::new(move |this, id, cx| {
             let mut now = this.chosen_apps.take().filter(|(n, _)| *n == vm).map_or_else(|| this.machines[i].vm.apps.clone(), |(_, apps)| apps);
-            match now.iter().position(|a| a == id) {
-                Some(n) => std::mem::drop(now.remove(n)),
-                None => now.push(id.to_owned()),
-            }
+            crate::chooser::tick(&mut now, id);
             this.chosen_apps = Some((vm.clone(), now));
             cx.notify();
         });
-        let list = self.app_list("vm-apps", Some((chosen, toggle)), &[], cx);
-        let nothing = add.is_empty() && drop.is_empty();
+        let list = self.app_list("vm-apps", Some(Pick { chosen, had: &m.vm.apps, toggle, windows: false }), &[], 400., cx);
         let waiting = m.saved.synced.is_none() || !m.saved.first.is_empty();
         v_flex()
             .gap_4()
             .child(note("Ticked apps are installed || Ticked apps are installed, and the others removed. They are updated together with the system.".into(), &t))
             .child(list)
-            .when(!add.is_empty(), |d| d.child(div().text_sm().child(format!("Will be installed: {add}"))))
-            .when(!drop.is_empty(), |d| d.child(div().text_sm().child(format!("Will be removed: {drop}"))))
             .child(
                 h_flex()
                     .gap_2()

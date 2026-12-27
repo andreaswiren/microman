@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Android
+Comment=Android and its apps, in a window
+Exec=android-app %f
+TryExec=/usr/bin/waydroid
+Icon=waydroid
+Categories=Utility;
+MimeType=application/vnd.android.package-archive;

@@ -183,7 +183,8 @@ const ALPINE_FILES: [(&str, &str, &str); 3] = [
 ];
 
 /// Our own programs in the VM.
-const FILES: [(&str, &str, &str); 10] = [
+const FILES: [(&str, &str, &str); 14] = [
+    ("/etc/needrestart/conf.d/compact.conf", "644", include_str!("../../image/files/etc/needrestart/conf.d/compact.conf")),
     ("/etc/sysctl.d/60-ping.conf", "644", include_str!("../../image/files/etc/sysctl.d/60-ping.conf")),
     ("/usr/local/bin/compact-agent", "755", include_str!("../../image/files/usr/local/bin/compact-agent")),
     ("/usr/local/bin/compact-files", "755", include_str!("../../image/files/usr/local/bin/compact-files")),
@@ -191,6 +192,9 @@ const FILES: [(&str, &str, &str); 10] = [
     ("/usr/local/bin/lxqt-config-monitor", "755", include_str!("../../image/files/usr/local/bin/lxqt-config-monitor")),
     ("/usr/local/bin/3d", "755", include_str!("../../image/files/usr/local/bin/3d")),
     ("/usr/local/bin/windows-app", "755", include_str!("../../image/files/usr/local/bin/windows-app")),
+    ("/usr/local/bin/android-app", "755", include_str!("../../image/files/usr/local/bin/android-app")),
+    ("/usr/local/bin/mac-app", "755", include_str!("../../image/files/usr/local/bin/mac-app")),
+    ("/usr/local/share/applications/android-app.desktop", "644", include_str!("../../image/files/usr/local/share/applications/android-app.desktop")),
     ("/usr/local/share/applications/windows-app.desktop", "644", include_str!("../../image/files/usr/local/share/applications/windows-app.desktop")),
     ("/etc/xdg/mimeapps.list", "644", include_str!("../../image/files/etc/xdg/mimeapps.list")),
     ("/etc/X11/xinit/xinitrc.d/50-microman", "755", include_str!("../../image/files/etc/X11/xinit/xinitrc.d/50-microman")),

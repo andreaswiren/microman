@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs a command-line program made for macOS, with Darling:
+#   mac-app                a macOS shell
+#   mac-app FILE [ARG...]  a program, a script, or a .pkg to install
+#   mac-app NAME [ARG...]  something that is in the macOS side already
+# The VM's own files are under /Volumes/SystemRoot there. Apps with windows
+# do not work in Darling yet.
+command -v darling >/dev/null || { echo "Darling is not installed. Add the app macOS command-line tools."; exit 1; }
+[ $# -gt 0 ] || exec darling shell
+if [ -e "$1" ]; then
+  file="/Volumes/SystemRoot$(realpath -- "$1")"
+  shift
+  case $file in
+    *.pkg) exec darling shell installer -pkg "$file" -target / ;;
+    *.dmg) exec darling shell hdiutil attach "$file" ;;
+    *.app) echo "Apps with windows do not work in Darling yet."; exit 1 ;;
+  esac
+  set -- "$file" "$@"
+fi
+exec darling shell "$@"

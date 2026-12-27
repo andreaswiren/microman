@@ -8,6 +8,7 @@ mod rdpview;
 mod activity;
 mod agent;
 mod apps;
+mod chooser;
 mod backup;
 mod chip;
 mod brand;
@@ -135,6 +136,8 @@ struct Microman {
     page: Page,
     /// The window is narrow: menus on a page show icons, and lists fewer columns.
     slim: bool,
+    /// Its height.
+    high: f32,
     /// What is typed above the menu on the left.
     search: Entity<InputState>,
     settings_scroll: ScrollHandle,
@@ -188,7 +191,7 @@ struct Microman {
     rule: Entity<InputState>,
     rule_error: Option<String>,
     activity: activity::Activity,
-    apps: apps::Apps,
+    apps: chooser::Apps,
     editor: Entity<EditorState>,
     /// The template in the editor, read; or what is wrong with it.
     checked: Result<Vec<Step>, String>,
@@ -276,7 +279,7 @@ impl Microman {
                 this.fullscreen_here(false, window, cx);
             }
         }));
-        let (apps, follow) = apps::Apps::new(window, cx);
+        let (apps, follow) = chooser::Apps::new(window, cx);
         _changes.push(follow);
         let (sizes, follow) = sizes::Form::new(window, cx);
         _changes.extend(follow);
@@ -310,6 +313,7 @@ impl Microman {
             new_secret: None,
             page: Page::Overview,
             slim: false,
+            high: 800.,
             search,
             settings_scroll: ScrollHandle::new(),
             library,
@@ -510,6 +514,9 @@ impl Microman {
         self.page = page;
         self.networks.choosing = None;
         self.apps.form = None;
+        if !matches!(page, Page::Apps | Page::App(_)) {
+            self.apps.reset();
+        }
         self.leave_isos();
         self.terminals.expected = false;
         if page == Page::Templates {
@@ -668,7 +675,7 @@ impl Microman {
                 .menu_row(name.into(), page, here, slim, cx)
                 .child(icon(image).size_4().text_color(if here { t.primary } else { t.muted_foreground }))
                 .when(!slim, |d| d.child(name));
-            let below = if here && page == Page::Apps && !slim { self.category_rows(&[], cx) } else { vec![] };
+            let below = if here && page == Page::Apps && !slim { self.category_rows(None, &[], cx) } else { vec![] };
             v_flex().flex_none().gap_0p5().child(row).when(!below.is_empty(), |d| d.child(v_flex().ml_4().pl_2().border_l_1().border_color(t.border).children(below)))
         });
         v_flex()
@@ -1079,8 +1086,10 @@ impl Render for Microman {
         if set_up {
             self.fill_login(window, cx);
             self.fill_sizes(window, cx);
+            self.apps.fill(window, cx);
         }
         self.slim = window.viewport_size().width < px(1200.);
+        self.high = window.viewport_size().height.into();
         let content = match self.page {
             _ if !set_up => self.setup_page(cx),
             Page::Vm(i) => self.vm_page(i, cx),
