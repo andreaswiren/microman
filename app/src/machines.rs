@@ -509,8 +509,8 @@ impl Microman {
             }
         } else if vm.uefi {
             return Some("Ready-made systems start with BIOS. UEFI is for what you install from an ISO file.".into());
-        } else if !matches!((vm.system.as_str(), vm.desktop.as_str()), (crate::builder::DEBIAN, "lxqt") | (crate::builder::ALPINE, "none")) {
-            return Some("This version runs Debian 13 with LXQt, and what you install from an ISO file.".into());
+        } else if !matches!((vm.system.as_str(), vm.desktop.as_str()), (crate::builder::DEBIAN, "lxqt" | "plasma") | (crate::builder::ALPINE, "none")) {
+            return Some("This version runs Debian 13 with LXQt or KDE Plasma, and what you install from an ISO file.".into());
         }
         if let Err(e) = vm.homes() {
             return Some(format!("Its addresses: {e:#}."));
@@ -786,7 +786,7 @@ impl Microman {
         // One whose system or master is not here yet waits, and lets others pass.
         let waits = |vm: &Vm| self.system_missing(vm) || self.to_make.iter().any(|v| !vm.clone_of.is_empty() && v.name == vm.clone_of);
         let next = self.to_make.iter().position(|vm| !waits(vm));
-        let wanted: Vec<_> = self.to_make.iter().filter(|vm| self.system_missing(vm) && self.unavailable(vm).is_none()).map(|vm| vm.system.clone()).collect();
+        let wanted: Vec<_> = self.to_make.iter().filter(|vm| self.system_missing(vm) && self.unavailable(vm).is_none()).map(|vm| vm.image().to_owned()).collect();
         wanted.iter().for_each(|system| self.get_system(system, cx));
         let next = next.or_else(|| self.to_make.iter().position(|vm| self.system_missing(vm) && self.unavailable(vm).is_some()));
         let Some(vm) = next.and_then(|n| self.to_make.remove(n)) else { return };
@@ -860,7 +860,7 @@ impl Microman {
         self.remember_places(cx);
         self.making = true;
         cx.notify();
-        let image = store::images(&images).get(&vm.system).map(|i| images.join(&i.file));
+        let image = store::images(&images).get(vm.image()).map(|i| images.join(&i.file));
         let (key, program, name) = (self.locks.key(&vm.name).cloned(), system.program(&images, "qemu-img"), vm.name.clone());
         let source_name = vm.clone_of.clone();
         let made = place.clone();

@@ -1,6 +1,6 @@
 ## Files in a VM
 
-Click the folder button at the right edge of a VM's page to unfold its files. The VM must be running and unlocked. You can open and edit text files, and copy, move, rename and delete.
+Click the folder button in the VM's title bar in **Workspace**, or at the top of its page, to unfold its files. The VM must be running and unlocked. You can open and edit text files, and copy, move, rename and delete.
 
 - You work as the desktop user in the VM, not as root.
 - Deleted files go to the VM's trash.

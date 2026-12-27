@@ -24,6 +24,6 @@ Turn on **Use this PC's passkeys there** and connect again. When a site in the s
 
 ## Its files
 
-The folder button at the right edge shows files of the same computer, for upload and download. This needs an SSH server or Windows file sharing there: see **Files**.
+The folder button in its title bar, or at the top of its page, shows files of the same computer, for upload and download. This needs an SSH server or Windows file sharing there: see **Files**.
 
 Sound, printers and several monitors are not passed on. RDP runs on this PC, not in a VM, so it can reach your local network.

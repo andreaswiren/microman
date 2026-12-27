@@ -1,7 +1,20 @@
 # The Debian system
 
-Debian 13 (trixie) with LXQt, made on your PC by `image/build.py` and the
+Debian 13 (trixie) with LXQt or KDE Plasma, made on your PC by `image/build.py` and the
 scripts in `image/debian`, from Debian's own packages. Every VM starts from this image and keeps its own changes.
+
+## Two desktops
+
+| | LXQt | KDE Plasma 6.3 |
+|---|---|---|
+| Packages | `image/debian/packages.txt` | The same, with `plasma.txt` in place of the LXQt part |
+| To download | About 840 MB | About 1 GB |
+| Files and terminal | PCManFM-Qt, QTerminal | Dolphin, Konsole |
+| Session | X11, Openbox | X11, KWin |
+
+Plasma's settings for a VM are in `image/debian/plasma`: dark, no screen lock, no wallet, no
+file indexing, and the desktop follows the size of its window. What this page says about the look
+and the start menu is about LXQt.
 
 ## In every VM
 

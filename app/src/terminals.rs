@@ -827,7 +827,11 @@ impl Microman {
         let shown = s.tabs.iter().find(|t| t.id == s.current && !t.away);
         let mut tools = shown.map(|tab| {
             let id = tab.id;
-            self.tab_tools(tab, &cx.entity(), cx).child(
+            let files = self.files_of(tab).map(|place| {
+                let on = self.shows_files(&place);
+                Button::new("terminal-files").icon(icon("folder-tree")).ghost().small().selected(on).accessibility_label("Files of the terminal").tooltip(if on { "Hide the files" } else { "Files" }).on_click(cx.listener(move |this, _, _, cx| this.toggle_files(&place, cx)))
+            });
+            self.tab_tools(tab, &cx.entity(), cx).children(files).child(
                 Button::new("detach-terminal").icon(icon("square-arrow-out-up-right")).ghost().small().accessibility_label("Move to own window").tooltip("Move to own window").on_click(cx.listener(move |this, _, _, cx| this.detach_tab(id, cx))),
             )
         });

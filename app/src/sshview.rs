@@ -261,6 +261,7 @@ impl Microman {
             .child(note("Reaches your local network || SSH runs on this PC, not in a VM, so it can reach your local network.".into(), &t));
         let actions = h_flex()
             .gap_2()
+            .child(self.files_button(crate::browser::Place::Far(c.id.clone()), cx))
             .child(Button::new("edit-connection").icon(icon("pencil")).label("Edit").accessibility_label("Edit connection").on_click(cx.listener(move |this, _, window, cx| this.edit_connection(edit.clone(), window, cx))))
             .child(Button::new("connect").icon(icon("plug")).label("Connect").primary().on_click(cx.listener(move |this, _, window, cx| this.connect(&id, window, cx))));
         page(c.name.clone(), actions, body, &t)

@@ -164,7 +164,7 @@ impl Microman {
     pub fn start_from(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let draft = &self.draft;
-        let ready = tile("Debian 13, ready-made", "zap", "With the LXQt desktop || With the LXQt desktop. Your apps are added at the first start.".into(), &t, draft.clone_of.is_empty() && !draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
+        let ready = tile("Debian 13, ready-made", "zap", "With LXQt or KDE Plasma || With the LXQt or KDE Plasma desktop, which you choose in the next step. Your apps are added at the first start.".into(), &t, draft.clone_of.is_empty() && !draft.is_iso()).on_click(cx.listener(|this, _, _, cx| {
             if this.draft.is_iso() || !this.draft.clone_of.is_empty() {
                 this.draft = this.new_vm();
             }
@@ -201,9 +201,17 @@ impl Microman {
     fn system_step(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         if !self.draft.is_iso() {
+            let plasma = self.draft.desktop == "plasma";
+            let desktop = |id: &'static str, name: &'static str| {
+                crate::option(name, &t, plasma == (id == "plasma")).on_click(cx.listener(move |this, _, _, cx| {
+                    this.draft.desktop = id.into();
+                    cx.notify();
+                }))
+            };
+            let about = if plasma { "Large and full of settings. Uses about 1 GB of memory" } else { "Small and quick" };
             return card("System", &t, vec![
                 row("monitor", "Debian 13", "Stable base for work and PAW machines", &t).child(value("Ready-made", &t)),
-                row("layout-dashboard", "Desktop", "KDE Plasma, GNOME and COSMIC come later", &t).child(value("LXQt", &t)),
+                row("layout-dashboard", "Desktop", about, &t).child(h_flex().gap_1().child(desktop("lxqt", "LXQt")).child(desktop("plasma", "KDE Plasma"))),
             ]);
         }
         let sources = self.iso_sources().into_iter().filter(|s| s.os != "drivers").map(|s| {
@@ -291,7 +299,7 @@ impl Microman {
         if let Ok(login) = self.new_login.typed(false, &self.draft, cx) {
             login.put(&mut vm);
         }
-        let system = if vm.is_iso() { self.iso_name(&vm.dvd) } else { "Debian 13 with LXQt".into() };
+        let system = if vm.is_iso() { self.iso_name(&vm.dvd) } else { crate::builder::kind(vm.image()).map_or("Debian 13", |k| k.name).into() };
         let missing_system = self.system_missing(&vm);
         let homes = vm.homes().unwrap_or_default();
         let addresses = homes.iter().map(|h| format!("{} and {}", h.ip, h.ip6)).collect::<Vec<_>>().join(", ");

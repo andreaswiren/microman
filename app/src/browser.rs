@@ -321,17 +321,18 @@ impl Microman {
 
     /// Whose files belong beside what is on the window: the page, and the terminal.
     fn panel_places(&self) -> Vec<Place> {
+        if self.page == Page::Workspace {
+            // The one that is used comes first.
+            let active = self.tiles.active.as_ref();
+            let mut names = self.tiled();
+            names.sort_by_key(|n| Some(n) != active);
+            let mut all: Vec<_> = names.iter().filter_map(|n| self.tile_place(n)).collect();
+            all.extend(self.terminal_place().filter(|p| !all.contains(p)));
+            return all;
+        }
         let page = match self.page {
             Page::Vm(i) => self.machines.get(i).filter(|m| !m.vm.master).map(|m| Place::Vm(m.vm.name.clone())),
             Page::Ssh(n) if self.ssh_form.is_none() => self.settings.connections.get(n).map(|c| Place::Far(c.id.clone())),
-            Page::Workspace => {
-                let names = self.tiled();
-                let place = |n: &String| match n.strip_prefix(crate::rdpview::TILE) {
-                    Some(id) => self.connection(id).map(|c| Place::Far(c.id.clone())),
-                    None => self.machine(n).map(|m| Place::Vm(m.vm.name.clone())),
-                };
-                self.tiles.active.as_ref().filter(|a| names.contains(a)).and_then(place).or_else(|| names.iter().find_map(place))
-            }
             Page::Edit => self.browser.edit.as_ref().map(|e| e.place.clone()).filter(|p| *p != Place::Pc),
             _ => None,
         };
@@ -1044,23 +1045,43 @@ impl Microman {
             })))
     }
 
-    /// Beside a page or a terminal: the files that belong to it, or a strip to unfold them.
+    /// Beside a page or a terminal, when unfolded: the files that belong to it.
     pub fn files_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let t = cx.theme().clone();
-        let place = self.panel_place()?;
-        if self.browser.shown {
-            return Some(self.files_side(place, self.panel_places(), cx));
-        }
-        let side = v_flex().h_full().flex_none().border_l_1().border_t_1().border_color(t.border).bg(t.sidebar);
-        Some(side.w(px(36.)).pt_2().items_center().child(self.fold_button("show-files", "folder-tree", "Show the files", cx)))
+        let place = self.panel_place().filter(|_| self.browser.shown)?;
+        Some(self.files_side(place, self.panel_places(), cx))
     }
 
-    fn fold_button(&self, id: &'static str, image: &str, label: &'static str, cx: &mut Context<Self>) -> Button {
-        Button::new(id).icon(icon(image)).ghost().small().accessibility_label(label).tooltip(label).on_click(cx.listener(|this, _, _, cx| {
-            this.browser.shown = !this.browser.shown;
-            this.keep_files(cx);
-            cx.notify();
-        }))
+    /// Whether the panel shows these files now.
+    pub fn shows_files(&self, place: &Place) -> bool {
+        self.browser.shown && self.panel_place().as_ref() == Some(place)
+    }
+
+    /// Shows these files beside the page, or folds them in again.
+    pub fn toggle_files(&mut self, place: &Place, cx: &mut Context<Self>) {
+        self.browser.shown = !self.shows_files(place);
+        self.browser.choice = Some(place.clone());
+        self.keep_files(cx);
+        cx.notify();
+    }
+
+    /// For the top of a page.
+    pub fn files_button(&self, place: Place, cx: &mut Context<Self>) -> Button {
+        let on = self.shows_files(&place);
+        Button::new("page-files")
+            .icon(icon("folder-tree"))
+            .ghost()
+            .selected(on)
+            .accessibility_label(if on { "Fold the files" } else { "Show the files" })
+            .tooltip("Files")
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_files(&place, cx)))
+    }
+
+    /// Of the VM or the remote desktop with this name on the workspace.
+    pub fn tile_place(&self, name: &str) -> Option<Place> {
+        match name.strip_prefix(crate::rdpview::TILE) {
+            Some(id) => self.connection(id).map(|c| Place::Far(c.id.clone())),
+            None => self.machine(name).map(|m| Place::Vm(m.vm.name.clone())),
+        }
     }
 
     /// `others`: to choose from. Empty in a window of its own.
@@ -1117,7 +1138,14 @@ impl Microman {
             .border_color(t.border)
             .bg(t.sidebar)
             .w(px(320.))
-            .child(head.when(own, |d| d.child(self.fold_button("hide-files", "panel-right-close", "Hide the files", cx))))
+            .child(head.when(own, |d| {
+                let place = self.panel_place();
+                d.child(tool("hide-files", "x", "Hide the files").on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(place) = &place {
+                        this.toggle_files(place, cx);
+                    }
+                })))
+            }))
             .child(div().flex_1().min_h_0().child(self.tree_view(place, false, cx)))
     }
 }

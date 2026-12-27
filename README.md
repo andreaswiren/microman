@@ -34,8 +34,9 @@ No system comes with it. At the first start Microman offers to download Alpine L
 
 ![A running VM with its settings](docs/screenshots/readme-vm.png)
 
-- **Debian 13 with the LXQt desktop**, with Firefox, Chromium, Chrome, LibreOffice, VS
+- **Debian 13 with the LXQt or KDE Plasma desktop**, with Firefox, Chromium, Chrome, LibreOffice, VS
   Code and Claude Code, and more apps to choose from. It updates itself.
+- **Changes while a VM runs**: more processors and memory, larger disks, drives in and out.
 - **Your own systems** from ISO files, with a guided setup, UEFI, Secure Boot and a
   virtual TPM 2.0.
 - **Isolation:** the network of a VM blocks private and local addresses over IPv4 and

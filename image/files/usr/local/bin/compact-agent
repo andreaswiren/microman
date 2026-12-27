@@ -381,7 +381,7 @@ def round_corners():
     """Starts picom, which draws round corners and shadows. Without the graphics
     card it would make everything slower, so then the corners stay square. Its
     other way of drawing needs OpenGL 3.3, which a VM does not have."""
-    if not shutil.which("picom"):
+    if not shutil.which("picom") or shutil.which("plasmashell"):  # KDE Plasma does it itself
         return
     # Debian starts it too, with other settings. That one ends by itself here.
     own = os.path.expanduser("~/.config/autostart/picom.desktop")

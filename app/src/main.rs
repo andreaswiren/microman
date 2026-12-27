@@ -81,6 +81,7 @@ mod termtheme;
 mod texture;
 mod sizes;
 mod theme;
+mod thumbs;
 mod tiles;
 mod tree;
 mod tpm;
@@ -222,6 +223,7 @@ struct Microman {
     connect_next: Option<String>,
     /// The VMs with a real screen.
     live: Vec<(String, Entity<live::Live>)>,
+    thumbs: thumbs::Thumbs,
     /// Ticked on the overview.
     picked: Vec<String>,
     /// One field per app option: app, option, text.
@@ -371,6 +373,7 @@ impl Microman {
             rdp_said: Default::default(),
             connect_next: None,
             live: vec![],
+            thumbs: Default::default(),
             picked: vec![],
             options,
             pickers,
@@ -737,23 +740,16 @@ impl Microman {
         let narrow = self.settings.narrow;
         let machine = |(i, m): (usize, &Machine), folder: &str| {
             let row = self.menu_row(m.vm.name.clone().into(), Page::Vm(i), self.page == Page::Vm(i), narrow, cx)
-                .map(|d| match () {
-                    _ if self.locked(&m.vm.name) => d.child(icon("key-round").size_3().ml(px(-2.)).text_color(t.muted_foreground)),
-                    _ => d.child(dot(if m.running { t.success } else { t.muted_foreground.opacity(0.4) })),
-                })
-                .map(|d| match narrow {
-                    // The first letters are enough to tell a few VMs apart.
-                    true => d.child(div().text_xs().child(m.vm.name.split_whitespace().last().unwrap_or("?").chars().take(2).collect::<String>())),
-                    false => d.child(div().flex_1().truncate().child(m.vm.name.clone())),
-                });
+                .child(self.thumb(&m.vm.name, &m.vm.name, if self.locked(&m.vm.name) { "key-round" } else { "monitor" }, m.running, cx))
+                .when(!narrow, |d| d.child(div().flex_1().truncate().child(m.vm.name.clone())));
             let row = self.movable(row, places::vm_key(&m.vm.name), m.vm.name.clone().into(), folder.to_owned(), cx);
             row.context_menu(self.vm_menu(i, cx)).into_any_element()
         };
         let connection = |(n, c): (usize, &ssh::Connection), folder: &str| {
-            let on = self.remote(&c.id).is_some();
+            let (rdp, tile) = (c.kind == ssh::Kind::Rdp, rdpview::tile_of(&c.id));
             let row = self
                 .menu_row(c.name.clone().into(), Page::Ssh(n), self.page == Page::Ssh(n), narrow, cx)
-                .child(icon(if c.kind == ssh::Kind::Rdp { "monitor" } else { "server" }).size_3p5().text_color(if on { t.success } else { t.muted_foreground }))
+                .child(self.thumb(&tile, &c.name, if rdp { "screen-share" } else { "server" }, self.remote(&c.id).is_some(), cx))
                 .when(!narrow, |d| d.child(div().flex_1().truncate().child(c.name.clone())));
             let row = self.movable(row, places::remote_key(&c.id), c.name.clone().into(), folder.to_owned(), cx);
             row.context_menu(self.connection_menu(n, cx)).into_any_element()
@@ -924,6 +920,7 @@ impl Microman {
             vm.name.clone(),
             h_flex()
                 .gap_2()
+                .when(!master, |d| d.child(self.files_button(browser::Place::Vm(vm.name.clone()), cx)))
                 .child(Button::new("rename").icon(icon("pencil")).ghost().disabled(self.fixed_name(&vm.name).is_some()).accessibility_label("Rename the VM").tooltip(self.fixed_name(&vm.name).unwrap_or("Rename")).on_click(cx.listener(
                     move |this, _, window, cx| this.ask_rename(this.machines[i].vm.name.clone(), window, cx),
                 )))

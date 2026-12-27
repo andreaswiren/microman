@@ -170,6 +170,11 @@ pub struct Vm {
 
 impl Vm {
     /// Installed by the user from a DVD, so nothing of ours is in it.
+    /// The ready-made system on this PC that it is built on.
+    pub fn image(&self) -> &str {
+        if self.system == crate::builder::DEBIAN && self.desktop == "plasma" { crate::builder::PLASMA } else { &self.system }
+    }
+
     pub fn is_iso(&self) -> bool {
         self.system == ISO
     }

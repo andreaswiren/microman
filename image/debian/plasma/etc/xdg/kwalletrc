@@ -1,0 +1,4 @@
+# It would ask for a password that the user never set.
+[Wallet]
+Enabled=false
+First Use=false

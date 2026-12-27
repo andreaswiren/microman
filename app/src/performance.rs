@@ -190,6 +190,7 @@ impl Microman {
                 let alive = this.update(cx, |this, cx| {
                     this.remember();
                     this.tick(cx);
+                    this.keep_thumbs(cx);
                     let after = this.settings.lock_minutes;
                     if after > 0 && this.locks.any_open() && crate::tray::idle_minutes() >= after {
                         this.lock_all(|_| false, cx);

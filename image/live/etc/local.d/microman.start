@@ -12,7 +12,7 @@ for d in /dev/vd?1 /dev/sd?1; do
   [ -f /media/job/job ] && break; umount /media/job
 done
 . /media/job/job
-export SERVER MIRROR
+export SERVER MIRROR DESKTOP
 modprobe -a virtio_net virtio_blk ext4 af_packet ipv6 2>/dev/null || true
 card=$(ls /sys/class/net | grep -v '^lo$' | head -1)
 for k in accept_dad accept_ra; do echo 0 > "/proc/sys/net/ipv6/conf/$card/$k"; done

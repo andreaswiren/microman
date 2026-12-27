@@ -2,6 +2,7 @@
 
 ## Next
 
+- Debian with **KDE Plasma** as a second ready-made desktop. Choose it under **System** in New VM.
 - New apps: NetBird, Gitea CLI (`gt`) and GitHub Copilot CLI, for Linux and Windows VMs.
 - What you pick shows in the list of apps itself, as **To install** or **To remove**. The row of
   names below the list is gone.
@@ -19,6 +20,9 @@
 - Offers to install the Linux for terminals at each start, until you hide it.
 - The recovery key can be copied, and its file is named after the app, the date and the time.
 - Edit buttons on a VM's page lead to its hardware, and the lists on it line up.
+- The left side shows a small picture of each desktop before its name.
+- The files of a VM or a server open with a folder button in its title bar. The strip along the
+  right side is gone.
 - The terminals can be docked at the bottom, top, left or right, and PowerShell has its own button.
 - PowerShell for Linux and Windows VMs is now the latest version, not the long-term one.
 - The Debian desktop has a softer look with round corners, and window frames that fit it. VMs you

@@ -562,6 +562,10 @@ impl Microman {
                 let (about, label) = if on { ("Show the screen", format!("Screen of {title}")) } else { ("Show the serial console", format!("Console of {title}")) };
                 d.child(tool(format!("console-{name}"), if on { "monitor" } else { "square-terminal" }, about, label).on_click(cx.listener(move |this, _, _, cx| this.show_console(&vm, !on, cx))))
             })
+            .children(self.tile_place(name).map(|place| {
+                let on = self.shows_files(&place);
+                tool(format!("files-{name}"), "folder-tree", if on { "Hide the files" } else { "Files" }, format!("Files of {title}")).selected(on).on_click(cx.listener(move |this, _, _, cx| this.toggle_files(&place, cx)))
+            }))
             .when(!locked, |d| d.children(self.eject_button(name, "tile", cx)))
             .when(!locked && self.machines.iter().any(|m| m.vm.name == name && m.running), |d| {
                 let (app, vm) = (cx.entity(), named());

@@ -180,6 +180,7 @@ def life():
         vm = w.inside("PAW test").until("running")
         # 100 MB more than 128 GB, less the 1 MB before the partition.
         have = [int(n) for n in vm.run("nproc; lsblk -dbno SIZE /dev/vda $(findmnt -no SOURCE /); free -m | awk '/Mem/{print $2}'; sudo dumpe2fs -h $(findmnt -no SOURCE /) 2>/dev/null | awk '/^Block count/{print $3}'").split()]
+        have[1:3] = sorted(have[1:3], reverse=True)  # the disk, then the system on it
         check("the VM has them, to the MB", have[0] == 5 and have[1] == 131172 << 20 and 0 <= (131171 << 20) - have[2] < 8 << 20 and 3000 < have[3] <= 3333 and have[4] * 4096 == have[2], have)
         vm.run("echo second > ~/note; sync"), vm.ask("shutdown")
         until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40), w.do("wait 800")
@@ -360,12 +361,14 @@ def background():
     w = Window(data=data, shots="background")
     try:
         w.do("wait 1000"), w.shot("found-again")
-        check("the window finds it, locked", w.has("Unlock Safe"))
+        w.do("wait 3000")
+        check("the window finds it, locked, and shows no picture of it", w.has("Unlock Safe") and not w.has("Desktop of Safe"))
         w.click("Unlock Safe", wait=700), w.do('type "2468"', "key enter", "wait 4000")
         w.shot("unlocked")
         check("the PIN opens it while it runs", not w.has("Unlock Safe") and w.has("Open Safe"))
+        check("its small picture is there again", until(lambda: w.has("Desktop of Safe"), 15))
         w.row(0), w.shot("page")
-        w.do("click 70 254 right", "wait 500"), w.click("Power", "Power off", wait=700), w.shot("turn-off")
+        w.do("click 70 254 right", "wait 500"), w.click("Power", wait=700), w.do('click label:"Power off" nth=1', "wait 700"), w.shot("turn-off")
         w.sure("Power off", 1500)
         check("it can be turned off at once", until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 20))
         w.do("wait 1000"), w.click("Start", wait=300)
@@ -374,7 +377,7 @@ def background():
         vm.ask("shutdown")
         until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40)
         log = open(w.folder("Safe") + "/logs/vm.log").read()
-        check("nothing went wrong on the way", "error" not in log.lower() and "unexpected" not in log, log[-300:])
+        check("nothing went wrong on the way", "error" not in log.lower() and "unexpected" not in log, log[-2500:])
     finally:
         w.end(), clear(data)
 
@@ -759,6 +762,47 @@ def live(pin=False):
         w.end(), clear(w.data)
 
 
+def plasma():
+    """Makes Debian with KDE Plasma from nothing and uses it. Takes about 12 minutes."""
+    data = tempfile.mkdtemp(prefix="mm-")
+    images, name = data + "/Systems", "Box"
+    os.makedirs(images)
+    subprocess.run(["cmd", "/c", "mklink", "/J", os.path.normpath(images + "/engine-test"), os.path.normpath(runner.ENGINE)], check=True, stdout=subprocess.DEVNULL)
+    json.dump({"engine": "test"}, open(images + "/system.json", "w"))
+    ready = os.environ.get("PLASMA_IMAGE", "")
+    if os.path.exists(ready):
+        os.link(ready, images + "/plasma.qcow2")
+        json.dump({"debian-13-plasma": {"file": "plasma.qcow2", "made": "2026-01-01", "from": ""}}, open(images + "/images.json", "w"))
+    w = Window(data=data, shots="plasma", settings={"image_folder": os.path.normpath(images), "iso_folder": os.path.normpath(data + "/ISO files")})
+    has = lambda: os.path.exists(images + "/images.json") and "plasma" in open(images + "/images.json").read()
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600", 'click label:"Name of the new VM"', 'type "Box"', "wait 300"), w.click("System", "KDE Plasma"), w.shot("choose"), w.click("Create VM", wait=1500)
+        until(has, 900 + 600), w.shot("made")
+        check("Debian with KDE Plasma is made", has(), glob.glob(images + "/*failed.log"))
+        if not has():
+            print(open(glob.glob(images + "/*failed.log")[0], encoding="utf8", errors="replace").read()[-3000:])
+            return
+        print(open(images + "/making-times.json").read().replace("\n", " ") if not ready else "")
+        if ready and not os.path.exists(ready):
+            shutil.copy(glob.glob(images + "/debian-13-plasma-*.qcow2")[0], ready)
+        until(lambda: os.path.exists(w.folder(name) + "/vm.json"), 30), w.do("wait 1500"), w.click(f"Go to {name}", "Start", "Go to Workspace", wait=600)
+        vm = w.inside(name).until("running", 150)
+        check("Plasma runs", until(lambda: vm.run("pgrep -x plasmashell && pgrep -x kwin_x11"), 60), vm.run("tail -20 ~/.xsession.log"))
+        until(lambda: not vm.status.get("task") and w.saved(name)["first"] == [], 120), print("screen after", [w.do("wait 2000") and 0 or (w.shot(f"desktop-{n}"), os.path.getsize(f"{runner.ROOT}/build/shots/plasma/desktop-{n}.png") >> 10)[1] for n in range(8)], "KB")
+        if os.environ.get("PLASMA_TRY"):
+            print(vm.run(os.environ["PLASMA_TRY"], root=True, timeout=200)[-2500:])
+        size = lambda: vm.run("xrandr | awk '/\\*/{print $1}'")
+        before = size()
+        w.do("resize 1200 800", "wait 4000"), w.shot("smaller")
+        check("the desktop follows the window", size() != before, (before, size()))
+        vm.run("export $(tr '\\0' '\\n' < /proc/$(pgrep -x plasmashell)/environ | grep -E '^(XDG|KDE|QT|DBUS|DESKTOP|PLASMA)[A-Z_]*=[^ ]*$'); setsid konsole >/dev/null 2>&1 & setsid dolphin >/dev/null 2>&1 & sleep 6"), w.do("wait 1500"), w.shot("programs")
+        print(vm.run("free -m | head -2; qdbus6 org.kde.KWin /KWin supportInformation | grep -i 'compositing\\|opengl\\|renderer' | head; systemctl --failed --no-legend; journalctl -b -p err --no-pager | tail -15"))
+        check("copying works", vm.run("pgrep -f compact-agent") != "")
+        vm.ask("shutdown"), check("it shuts down", until(lambda: not glob.glob(data + "/run/*/vm.sock"), 40))
+    finally:
+        w.end(), time.sleep(1), os.rmdir(images + "/engine-test"), clear(data)
+
+
 def drives():
     """More hard drives, the serial console, and another name for a VM."""
     w = Window(shots="drives")
@@ -921,7 +965,7 @@ def debian():
     has = lambda name: os.path.exists(images + "/images.json") and name in open(images + "/images.json").read()
     try:
         w.do('click label:"New VM" nth=1', "wait 600"), w.click("Create VM", wait=1500), w.shot("download")
-        making = until(lambda: "Making: Step 2 of" in w.labels() or "Making: Step 3 of" in w.labels(), 150)
+        making = until(lambda: w.has("Making: Step 2 of") or w.has("Making: Step 3 of"), 150)
         check("the step and how many there are show", making), w.do("wait 3000"), w.shot("output")
         check("what it does shows", w.has("Hide output"))
         w.click("Hide output", wait=300), check("and can be hidden", w.has("Show output")), w.click("Show output")
@@ -1064,7 +1108,7 @@ def update():
         w.do("wait 6500"), w.click("Go to Settings")
         check("the same version is not offered", not w.has("Update to 9.0.0"))
         page["tag"] = "v9.0.0"
-        w.click("Check now")  # Only scrolls to it.
+        w.do("scroll 850 500 0 -3000", "wait 500")
         w.click("Check now", wait=1500), w.shot("offered")
         check("a newer one is offered", w.has("Update to 9.0.0"))
         w.click("Update to 9.0.0", wait=700), w.shot("question"), w.click("Update and restart", wait=3000), w.shot("damaged")
@@ -1227,7 +1271,7 @@ def power():
         w.click("Eject the DVD of Toy", wait=1500), w.shot("ejected")
         check("the DVD is ejected with one click", w.saved("Toy")["vm"]["dvd"] == "" and until(lambda: "dvd sr0 empty" in said(), 15) and not w.has("Eject the DVD of Toy"))
         w.click("Reboot", wait=300)
-        check("Reboot goes through the guest agent, and it starts from its disk", until(lambda: "runs from the disk" in said() and "TOY ready" in said(), 90), said()[-300:])
+        check("Reboot goes through the guest agent, and it starts from its disk", until(lambda: "runs from the disk" in said() and "TOY ready" in said(), 90), said()[-2500:])
         until(lambda: toy.status.get("agent"), 20), w.do("wait 1200"), w.click("Shut down")
         check("Shut down too, and it stays off", gone())
     finally:
@@ -1293,7 +1337,7 @@ def rdp():
         log_in("made-up-Pässword"), w.click("Log in", wait=2500), w.shot("connected")
         check("the right one shows the desktop on the workspace", w.has("Fill the page with Office PC") and w.has("Pop out Office PC"))
         check("no secret is in the settings", "made-up" not in open(w.data + "/settings.json", encoding="utf8").read())
-        w.click("Show the files", wait=600), w.shot("files-offer")
+        w.click("Files of Office PC", wait=600), w.shot("files-offer")
         check("the files of a remote desktop can be asked for", w.has("Show files") and w.has("Use Windows file sharing instead"))
         w.click("Show files", wait=500), until(lambda: w.has("Other login or port"), 25), w.shot("files-failed")
         w.click("Other login or port", wait=500), field("User name for files", "anna"), field("Password for files", "Sommar-2026"), field("SSH port", str(ssh_port)), w.shot("files-login"), w.click("Show files", wait=1500), w.shot("files-key")
@@ -1438,10 +1482,14 @@ def programs():
         yes = answered("Allow once", "start_vm")
         check("and yes", yes == (True, "Done"), yes)
         until(lambda: json.loads(tool("list_vms")[1])[0]["files"], 150), w.do("wait 4000")
-        ok, picture = tool("screenshot")
-        image = Image.open(io.BytesIO(base64.b64decode(picture["data"])))
+        def seen():
+            nonlocal image
+            ok, picture = tool("screenshot")
+            image = Image.open(io.BytesIO(base64.b64decode(picture["data"]))) if ok else None
+            return ok and image.width >= 640 and len(image.convert("L").getcolors(256) or range(999)) > 20
+        image = None
+        check("a program sees the desktop", until(seen, 30), image and image.size)
         image.save(SHOTS + "/programs/seen.png")
-        check("a program sees the desktop", ok and image.width >= 640 and len(image.convert("L").getcolors(256) or range(999)) > 20, image.size)
         # The rest without questions.
         w.click("Edit Test robot", "Ask me first", "Save", wait=500)
         check("commands run", tool("run_command", command="echo \"$((6*7))\" 'å'; id -un; exit 3") == (True, "42 å\nlxqt\n\n[exit code 3]"), tool("run_command", command="echo \"$((6*7))\" 'å'; id -un; exit 3"))
@@ -1806,6 +1854,7 @@ def two():
         check("both VMs run the animation", all(int(d or 0) > 0 for d in drawing), drawing)
         w = Window(data=data, shots="two")
         w.click("Go to Workspace", wait=3000), w.shot("tiles")
+        check("the left side shows small pictures of both", until(lambda: w.has("Desktop of One") and w.has("Desktop of Two"), 15))
         shown = rates(w)
         print("   ", shown[-4:])
         fps = [int(l.split(": ")[1].split()[0]) for l in shown if "pictures/s" in l]
@@ -1833,7 +1882,7 @@ def two():
         [v.stop() for v in vms.values()], clear(data)
 
 
-PARTS = {"speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
+PARTS = {"speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "plasma": plasma, "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

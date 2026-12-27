@@ -36,9 +36,11 @@ pub struct Kind {
 
 pub const ALPINE: &str = "alpine";
 pub const DEBIAN: &str = "debian-13";
+pub const PLASMA: &str = "debian-13-plasma";
 
-pub const KINDS: [Kind; 2] = [
-    Kind { id: DEBIAN, name: "Debian 13 with LXQt", icon: "monitor", gb: store::IMAGE_GB, room: 16, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 180., 0.6, 1.2, 263., 0.1, 2.1, 5.7, 40., 3.6, 7.2, 0.3, 2.4, 15.] },
+pub const KINDS: [Kind; 3] = [
+    Kind { id: DEBIAN, name: "Debian 13 with LXQt", icon: "monitor", gb: store::IMAGE_GB, room: 16, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 325., 0.6, 1.2, 280., 0.1, 2.1, 5.7, 40., 3.6, 7.2, 0.3, 2.4, 15.] },
+    Kind { id: PLASMA, name: "Debian 13 with KDE Plasma", icon: "monitor", gb: store::IMAGE_GB, room: 18, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 325., 0.6, 1.2, 330., 0.1, 2.1, 5.7, 40., 3.6, 8., 0.3, 2.4, 18.] },
     Kind { id: ALPINE, name: "Alpine Linux for terminals", icon: "terminal", gb: 16, room: 2, server: "https://dl-cdn.alpinelinux.org/alpine", tools: "grub grub-bios", memory: 1024, usual: &[8.9, 2.1, 0.6, 10.6, 1.2, 0.6, 0.6] },
 ];
 
@@ -198,8 +200,9 @@ fn run(kind: &Kind, images: &Path, place: &Path, system: &System, iso: &Path, se
     };
     let home = vm.homes()?.remove(0);
     let what = if kind.id == ALPINE { "alpine" } else { "debian" };
+    let desktop = if kind.id == PLASMA { "plasma" } else { "lxqt" };
     let job = format!(
-        "WHAT={what}\nTOOLS='{}'\nSERVER='{}'\nMIRROR='{}'\nADDRESS={}/{}\nGATEWAY={}\nADDRESS6={}/{}\nGATEWAY6={}\n",
+        "WHAT={what}\nDESKTOP={desktop}\nTOOLS='{}'\nSERVER='{}'\nMIRROR='{}'\nADDRESS={}/{}\nGATEWAY={}\nADDRESS6={}/{}\nGATEWAY6={}\n",
         kind.tools, servers[0].trim_end_matches('/'), servers[1].trim_end_matches('/'), home.ip, home.prefix, home.gateway, home.ip6, home.prefix6, home.gateway6
     );
     fs::write(place.join("job").join("job"), job)?;
@@ -289,7 +292,7 @@ mod tests {
     #[test]
     fn the_steps_are_counted() {
         let steps = KINDS.map(|k| k.steps());
-        assert!(steps[0] > 10 && steps[1] > 4, "{steps:?}");
+        assert!(steps[0] > 10 && steps[1] == steps[0] && steps[2] > 4, "{steps:?}");
     }
 
     #[test]

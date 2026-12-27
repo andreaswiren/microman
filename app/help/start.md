@@ -33,7 +33,7 @@ Open a VM and choose **Performance** for graphs of its processors, memory, disk 
 1. Choose **Hardware** on the VM's page.
 2. Pick the number of processors. Type the exact memory and disk size, choose MB, GB or TB, and press Enter or **Save**.
 
-- A ready-made Debian or Alpine gets it while it runs. Only less memory waits for its next start. Shut down other VMs before you change their processors or memory.
+- A ready-made Debian or Alpine gets it while it runs. Only less memory waits for its next start. VMs you installed from an ISO file must be shut down for that.
 - Memory is added to a running VM in steps of 128 MB. The rest comes at its next start.
 - Leave some memory for Windows. {app} warns you when the running VMs take too much.
 - 1 GB is 1024 MB. You can type decimals, such as 1.5 TB.

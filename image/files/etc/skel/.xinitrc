@@ -5,4 +5,5 @@ dbus-update-activation-environment --systemd DISPLAY XAUTHORITY
 # another name.
 xhost +si:localuser:"$(id -un)"
 xset s off -dpms
-exec startlxqt
+command -v startlxqt >/dev/null && exec startlxqt
+exec startplasma-x11

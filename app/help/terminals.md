@@ -43,7 +43,7 @@ Click **+** next to SSH and type the address. Then choose a credential for it, o
 
 ### Files of the server
 
-The folder button at the right edge unfolds the files of the server, over SFTP. **Upload** and **Download** copy files and folders. You can also edit text files, and move, rename and delete. The panel uses a connection of its own with the same login.
+The folder button above the terminal, or at the top of the connection's page, unfolds the files of the server, over SFTP. **Upload** and **Download** copy files and folders. You can also edit text files, and move, rename and delete. The panel uses a connection of its own with the same login.
 
 The panel works for a terminal in a VM too.
 

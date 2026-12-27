@@ -4,7 +4,7 @@ import runner
 from runner import *
 
 private_desktop()
-u, k, sh = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32"), ctypes.WinDLL("shell32")
+u, k, sh = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32"), ctypes.WinDLL("shell32")
 for f in (u.GetClipboardData, u.SetClipboardData, k.GlobalAlloc, k.GlobalLock):
     f.restype = ctypes.c_void_p
 k.GlobalLock.argtypes = k.GlobalUnlock.argtypes = k.GlobalSize.argtypes = [ctypes.c_void_p]
@@ -22,8 +22,10 @@ def opened(f):
                 return f()
             finally:
                 u.CloseClipboard()
+        why = ctypes.get_last_error()
         time.sleep(0.05)
-    raise RuntimeError("no clipboard")
+    # Windows gives it to nobody while the PC is locked: error 5.
+    raise RuntimeError("no clipboard, because this PC is locked" if why == 5 else f"no clipboard: error {why}")
 
 
 def put(**formats):

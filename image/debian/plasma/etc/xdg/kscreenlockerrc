@@ -1,0 +1,4 @@
+# Microman locks the VM. Without a password nobody could unlock this one.
+[Daemon]
+Autolock=false
+LockOnResume=false

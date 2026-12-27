@@ -110,7 +110,7 @@ impl Microman {
 
     /// Whether a VM has to wait until its system is on this PC.
     pub fn system_missing(&self, vm: &Vm) -> bool {
-        !vm.is_iso() && vm.clone_of.is_empty() && !store::images(&self.settings.image_folder).contains_key(&vm.system)
+        !vm.is_iso() && vm.clone_of.is_empty() && !store::images(&self.settings.image_folder).contains_key(vm.image())
     }
 
     /// Downloads and builds a system, or rebuilds it.
@@ -163,7 +163,7 @@ impl Microman {
                     Err(e) => {
                         let stopped = build.stop.load(Relaxed) || build.download.stop.load(Relaxed);
                         // The VMs that waited for it would only try again.
-                        this.to_make.retain(|vm| vm.system != kind.id || !vm.clone_of.is_empty());
+                        this.to_make.retain(|vm| vm.image() != kind.id || !vm.clone_of.is_empty());
                         if !stopped {
                             this.components.failed.push((kind.id, format!("{e:#}")));
                             this.say(format!("{} was not made: {e:#}", kind.name), cx);
@@ -179,7 +179,7 @@ impl Microman {
     }
 
     fn drop_system(&mut self, system: &str, cx: &mut Context<Self>) {
-        if self.machines.iter().any(|m| !m.vm.is_iso() && m.vm.system == system) || self.making {
+        if self.machines.iter().any(|m| !m.vm.is_iso() && m.vm.image() == system) || self.making {
             return self.say("VMs are built on it. Delete those first", cx);
         }
         if let Err(e) = store::drop_images(&self.settings.image_folder, system) {
@@ -280,12 +280,15 @@ impl Microman {
             rows.push(
                 row(k.icon, k.name, state, &t)
                     .child(button("get-system").label(label).accessibility_label(format!("{label} {}", k.name)).on_click(cx.listener(|this, _, _, cx| this.get_system(k.id, cx))))
-                    .children(here.map(|_| button("drop-system").icon(icon("trash-2")).tooltip("Remove").accessibility_label(format!("Remove {}", k.name)).on_click(cx.listener(|_, _, window, cx| {
+                    .children(here.map(|_| button("drop-system").icon(icon("trash")).tooltip("Remove").accessibility_label(format!("Remove {}", k.name)).on_click(cx.listener(|_, _, window, cx| {
                         sure(cx.entity(), format!("Remove {}?", k.name), "It is downloaded or built again when a new VM needs it.", "Remove system", window, cx, |this, _, cx| this.drop_system(k.id, cx));
                     })))),
             );
             let typed = field.read(cx).value().trim().to_owned();
             let wrong = if typed.is_empty() { None } else { builder::check_server(&typed).err() };
+            if k.id == builder::PLASMA {
+                continue; // from the same server as the other Debian
+            }
             rows.push(row("link", "Package server", wrong.map(|e| e.to_string()).unwrap_or_default(), &t).child(div().w(px(320.)).child(Input::new(field).aria_label(format!("Package server of {}", k.name)))));
         }
         card("Ready-made systems", &t, rows)

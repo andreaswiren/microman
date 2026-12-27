@@ -309,10 +309,11 @@ impl Microman {
             .child(card("Server", &t, vec![row("server", "Address", "", &t).child(value(c.host.clone(), &t)), row("plug", "Port", "", &t).child(value(c.port.to_string(), &t)), known].into_iter().chain(files).collect()))
             .child(card("Login", &t, vec![row("user-round", "User name", "", &t).child(value(user, &t)), row("vault", "Credential", about, &t).child(self.credential_choice(c, cx))]))
             .child(card("Options", &t, options))
-            .child(note("Reaches your local network || They count from the next connection. RDP runs on this PC, not in a VM, so it can reach your local network. Sound and printers are not passed on. The files panel at the right edge shows its files.".into(), &t));
+            .child(note("Reaches your local network || They count from the next connection. RDP runs on this PC, not in a VM, so it can reach your local network. Sound and printers are not passed on. The folder button shows its files.".into(), &t));
         let on = remote.is_some();
         let actions = h_flex()
             .gap_2()
+            .child(self.files_button(crate::browser::Place::Far(c.id.clone()), cx))
             .child(Button::new("edit-connection").icon(icon("pencil")).label("Edit").accessibility_label("Edit connection").disabled(on).on_click(cx.listener(move |this, _, window, cx| this.edit_connection(edit.clone(), window, cx))))
             .children(on.then(|| Button::new("disconnect").label("Disconnect").on_click(cx.listener(move |this, _, _, cx| this.disconnect_remote(&end, cx)))))
             .child(Button::new("connect").icon(icon("plug")).label(if on { "Show" } else { "Connect" }).primary().on_click(cx.listener(move |this, _, window, cx| this.connect(&id, window, cx))));

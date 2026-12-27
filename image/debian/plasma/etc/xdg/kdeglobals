@@ -1,0 +1,11 @@
+# Dark, as Microman is.
+[KDE]
+LookAndFeelPackage=org.kde.breezedark.desktop
+SingleClick=false
+
+[General]
+ColorScheme=BreezeDark
+TerminalApplication=konsole
+
+[Icons]
+Theme=breeze-dark

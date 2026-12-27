@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes Debian trixie with LXQt and apps on the disk $DISK, in Alpine's own
+# Makes Debian trixie with LXQt, or KDE Plasma ($DESKTOP), and apps on the disk $DISK, in Alpine's own
 # installation system (image/live). It first unpacks a small Debian on the disk
 # /dev/vdb, and goes on in there, because it needs Debian's tools.
 set -euo pipefail
@@ -8,16 +8,18 @@ if [ -z "${INSIDE:-}" ]; then
   echo "== Fetching Debian's tools"
   T=/work/tools
   mkfs.ext4 -q -E lazy_itable_init=1,lazy_journal_init=1 /dev/vdb; mkdir -p $T; mount /dev/vdb $T
+  # These tools are thrown away, so no waiting for the disk after each file.
+  mkdir -p $T/etc/dpkg/dpkg.cfg.d; echo force-unsafe-io > $T/etc/dpkg/dpkg.cfg.d/quick
   # A server that does not answer once is asked again.
   for try in 1 2 3; do
     debootstrap --variant=minbase --include=ca-certificates,mmdebstrap,debian-archive-keyring,zstd,xz-utils,parted,fdisk,e2fsprogs,lvm2,udev,grub-pc-bin,curl,gnupg,python3-minimal trixie $T "$MIRROR" && break
     [ $try = 3 ] && exit 1
     umount -R $T/proc $T/sys 2>/dev/null || true; rm -rf $T/debootstrap; sleep 10
   done
-  mkdir -p $T/src/image; cp -r "$SRC/." $T/src/image/; cp "$SRC/debian/packages.txt" $T/src/image/; cp /etc/resolv.conf $T/etc/
+  mkdir -p $T/src/image; cp -r "$SRC/." $T/src/image/; cp "$SRC/debian/packages.txt" "$SRC/debian/plasma.txt" $T/src/image/; cp /etc/resolv.conf $T/etc/
   modprobe dm_mod
   for m in dev proc sys; do mount --rbind /$m $T/$m; done; mkdir -p $T/dev/pts; mount -t devpts devpts $T/dev/pts 2>/dev/null || true
-  exec chroot $T /usr/bin/env -i INSIDE=1 PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DISK=$DISK MIRROR="$MIRROR" bash /src/image/debian/build.sh
+  exec chroot $T /usr/bin/env -i INSIDE=1 PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DISK=$DISK DESKTOP=$DESKTOP MIRROR="$MIRROR" bash /src/image/debian/build.sh
 fi
 SRC=/src/image
 OUT=/out
@@ -66,7 +68,12 @@ NERD=https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsS
 curl -fsSL --retry 3 "$NERD" -o "$KEYS/nerd.tar.xz"
 echo "01172f37db8543edb102e5cb5c64101c9f4686630804d49b419aa07b23a69996  $KEYS/nerd.tar.xz" | sha256sum -c --quiet
 
-echo "== Installing Debian 13 and LXQt"
+echo "== Installing Debian 13 and its desktop"
+if [ "$DESKTOP" = plasma ]; then
+  # Everything but what belongs to LXQt.
+  sed -i -e '/^# --- LXQt/,/^# --- /{/^# --- /!d}' -e '/^pavucontrol-qt$/d; s/^libreoffice-qt6$/libreoffice-kf6/' "$SRC/packages.txt"
+  cat "$SRC/plasma.txt" >> "$SRC/packages.txt"
+fi
 PKGS=$(sed 's/#.*//' "$SRC/packages.txt" | xargs | tr ' ' ',')
 mmdebstrap --verbose --mode=root --variant=minbase --format=directory \
   --aptopt='APT::Install-Recommends "false"' \
@@ -93,9 +100,14 @@ install -m 644 "$KEYS"/*.asc "$KEYS"/*.gpg "$ROOT/etc/apt/keyrings/"
 cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
 
 echo "== The look"
+if [ "$DESKTOP" = plasma ]; then
+  rm -rf "${ROOT:?}/etc/skel/.config/lxqt" "${ROOT:?}/etc/skel/.config/qterminal.org" "${ROOT:?}/usr/local/bin/lxqt-config-monitor"
+  cp -r --no-preserve=ownership,mode "$SRC/debian/plasma/." "$ROOT/"
+else
 sh "$SRC/files/usr/local/sbin/compact-look" "$ROOT"
 install -d "$ROOT/etc/skel/.config/openbox"
 sed '0,/<name>Clearlooks</s//<name>microman</' "$ROOT/etc/xdg/openbox/rc.xml" > "$ROOT/etc/skel/.config/openbox/rc.xml"
+fi
 install -d "$ROOT/usr/local/share/fonts/nerd-symbols"
 tar -C "$ROOT/usr/local/share/fonts/nerd-symbols" --no-same-owner -xf "$KEYS/nerd.tar.xz"
 in_guest fc-cache -f
@@ -105,12 +117,14 @@ name() { # id english swedish
   sed -E "/^(Name|GenericName)\[/d; /^GenericName=/d; s/^Name=.*/Name=$2\nName[sv]=$3/" \
     "$ROOT/usr/share/applications/$1.desktop" > "$ROOT/usr/local/share/applications/$1.desktop"
 }
+if [ "$DESKTOP" != plasma ]; then
 name pcmanfm-qt "File manager" "Filhanterare"
 name qterminal "Terminal" "Terminal"
 name lxqt-config "All settings" "Alla inställningar"
 name pcmanfm-qt-desktop-pref "Desktop and wallpaper" "Skrivbord och bakgrund"
 name pavucontrol-qt "Sound" "Ljud"
 sed -i 's/--desktop-pref=general/--desktop-pref=bg/' "$ROOT/usr/local/share/applications/pcmanfm-qt-desktop-pref.desktop"
+fi
 
 echo "== Terminal tools"
 # The plugins named in tmux.conf, so that tmux is ready the first time. tpm
@@ -194,10 +208,11 @@ menuentry "Debian trixie" {
 G
 
 echo "== Checking it"
-for c in pcmanfm-qt libreoffice firefox-esr chromium google-chrome-stable code claude startlxqt zsh tmux eza duf gping ncdu tea-cli gh jq dig wget curl ping tracepath mtr ip python3 pip3; do
+if [ "$DESKTOP" = plasma ]; then OWN="startplasma-x11 kwin_x11 dolphin konsole kate systemsettings"; else OWN="pcmanfm-qt startlxqt"; fi
+for c in $OWN libreoffice firefox-esr chromium google-chrome-stable code claude zsh tmux eza duf gping ncdu tea-cli gh jq dig wget curl ping tracepath mtr ip python3 pip3; do
   in_guest sh -c "command -v $c" >/dev/null || { echo "missing: $c" >&2; exit 1; }
 done
-sed -n 's/^\(apps\|favorites\).*desktop\(File\)\?=//p' "$ROOT/etc/skel/.config/lxqt/panel.conf" | while read -r f; do
+[ "$DESKTOP" = plasma ] || sed -n 's/^\(apps\|favorites\).*desktop\(File\)\?=//p' "$ROOT/etc/skel/.config/lxqt/panel.conf" | while read -r f; do
   [ -f "$ROOT$f" ] || { echo "the panel points to a missing file: $f" >&2; exit 1; }
 done
 in_guest claude --version
