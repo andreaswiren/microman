@@ -42,6 +42,7 @@ pub enum State {
     Starting,
     Running,
     Stopping,
+    Restarting,
     /// It waits, because Windows could not write to its disk.
     Paused,
 }
@@ -80,7 +81,13 @@ struct Live {
     qmp: Option<Arc<Qmp>>,
     /// Shutting down was asked for, so it does not start again.
     ending: bool,
+    /// Restarting was asked for: when it has shut down, it starts again.
+    again: bool,
     engine: Option<OwnedHandle>,
+    /// Gives the engine its disks.
+    disks: Option<Arc<Service>>,
+    /// Processors and MB of memory it has now.
+    has: (u64, u64),
 }
 
 struct Runner {
@@ -233,7 +240,7 @@ pub fn run(folder: &Path) -> Result<()> {
     let log = Arc::new(Log(Mutex::new(append(&folder.join("logs").join("vm.log"))?)));
     let (tell, options) = (log.clone(), clip_options(&saved));
     let runner = Arc::new(Runner {
-        live: Mutex::new(Live { status: Status::default(), guest: Arc::default(), qmp: None, ending: false, engine: None }),
+        live: Mutex::new(Live { status: Status::default(), guest: Arc::default(), qmp: None, ending: false, again: false, engine: None, disks: None, has: (0, 0) }),
         working: Mutex::default(),
         bridge: Bridge::new(folder.join("clipboard"), options, move |t| tell.say(&t)),
         allow: Arc::new(Mutex::new(saved.vm.allow.clone())),
@@ -406,7 +413,7 @@ impl Runner {
             }
             *self.dvds.lock().unwrap() = dvds;
         }
-        for old in ["engine.sock", "screen.sock"] {
+        for old in ["engine.sock", "screen.sock", "serial.sock"] {
             let _ = fs::remove_file(self.run.join(old));
         }
         let program = self.system.0.program(&self.system.1, "qemu-system-x86_64");
@@ -421,9 +428,17 @@ impl Runner {
             let tpm = Tpm::start(&program.with_file_name(format!("{}.exe", tpm::PROGRAM)), &self.folder, self.key.clone(), log)?;
             *self.tpm.lock().unwrap() = Some(Arc::new(tpm));
         }
-        let disks = Service::new()?;
+        let disks = Arc::new(Service::new()?);
         let disk = disks.image(&self.folder.join("disk.qcow2"), self.key.as_ref(), true)?;
-        let args = engine::arguments(&saved, &self.folder, &self.run, disk, gpu, sound);
+        let most = crate::drives::most(&saved.vm);
+        ensure!(saved.drives.len() <= most, "with this virtual hardware it can have {most} more hard drives, and it has {}", saved.drives.len());
+        let drives = saved.drives.iter().map(|d| {
+            let file = self.folder.join(d.file());
+            ensure!(file.is_file(), "its hard drive {} is not there: {}", d.number, file.display());
+            Ok((d.number, disks.image(&file, self.key.as_ref(), true)?))
+        });
+        let drives = drives.collect::<Result<Vec<_>>>()?;
+        let args = engine::arguments(&saved, &self.folder, &self.run, disk, drives, gpu, sound);
         let output = self.folder.join("logs").join("engine.log");
         let out = File::create(&output)?;
         self.log.say(&format!("starting (graphics card: {gpu})"));
@@ -440,7 +455,7 @@ impl Runner {
         let (end, r) = (Arc::new(End::default()), self.clone());
         let ended = end.clone();
         let qmp = Qmp::connect(&self.run.join("engine.sock"), &child, move |name, data| match name {
-            "SHUTDOWN" => ended.reset.store(data["reason"] == "guest-reset", Relaxed),
+            "SHUTDOWN" => ended.reset.store(matches!(data["reason"].as_str(), Some("guest-reset" | "host-qmp-system-reset")), Relaxed),
             "BLOCK_IO_ERROR" => r.set(|s| {
                 s.state = State::Paused;
                 s.error = "Windows could not write to the VM's disk. Make room on the drive, then choose Continue.".into();
@@ -462,7 +477,8 @@ impl Runner {
         };
         let guest = {
             let mut live = self.live.lock().unwrap();
-            (live.qmp, live.engine) = (Some(qmp), Some(handle));
+            live.has = (saved.vm.cpus, saved.vm.memory);
+            (live.qmp, live.engine, live.disks) = (Some(qmp), Some(handle), Some(disks.clone()));
             live.status.gpu = gpu && (!saved.vm.is_iso() || saved.vm.virtio);
             live.guest.clone()
         };
@@ -476,16 +492,17 @@ impl Runner {
         }
         let code = wait(&child)?;
         drop(job);
-        let ending = {
+        let (ending, again) = {
             let mut live = self.live.lock().unwrap();
-            (live.qmp, live.engine) = (None, None);
-            live.ending
+            (live.qmp, live.engine, live.disks) = (None, None, None);
+            (live.ending, std::mem::take(&mut live.again))
         };
+        let again = again || end.reset.load(Relaxed);
         // Its last words may still be on their way.
         std::thread::sleep(Duration::from_millis(100));
-        self.log.say(&format!("the engine ended ({code}), start again: {}", end.reset.load(Relaxed)));
+        self.log.say(&format!("the engine ended ({code}), start again: {again}"));
         ensure!(code == 0 || ending, "the VM stopped unexpectedly: {}", tail(&output));
-        Ok(end.reset.load(Relaxed))
+        Ok(again)
     }
 
     /// As long as this engine runs.
@@ -514,6 +531,145 @@ impl Runner {
             now[n].clone_from(dvd);
         }
         Ok(())
+    }
+
+    /// Gives a running system the processors and memory chosen for it. What
+    /// cannot be done now is there from its next start.
+    fn resize(&self, vm: &crate::template::Vm) -> Result<()> {
+        let (cpus, memory) = {
+            let live = self.live.lock().unwrap();
+            if vm.is_iso() || live.has == (vm.cpus, vm.memory) || !live.guest.ready() {
+                return Ok(());
+            }
+            live.has
+        };
+        let engine = self.engine()?;
+        // Linux takes memory in pieces of this size.
+        let more = vm.memory.saturating_sub(memory) / 128 * 128;
+        if more > 0 {
+            let id = format!("m{memory}");
+            engine.ask("object-add", json!({ "qom-type": "memory-backend-ram", "id": id, "size": more << 20 })).context("the memory was not added")?;
+            if let Err(e) = engine.ask("device_add", json!({ "driver": "pc-dimm", "id": format!("d{id}"), "memdev": id })) {
+                let _ = engine.ask("object-del", json!({ "id": id }));
+                return Err(e.context("the memory was not added"));
+            }
+            self.live.lock().unwrap().has.1 += more;
+        }
+        if vm.cpus != cpus {
+            let all = engine.ask("query-hotpluggable-cpus", json!({}))?;
+            let all = all.as_array().context("the VM engine did not tell its processors")?;
+            let there = all.iter().filter(|c| c["qom-path"].is_string()).count() as u64;
+            let mut free: Vec<_> = all.iter().filter(|c| !c["qom-path"].is_string()).collect();
+            free.sort_by_key(|c| c["props"]["core-id"].as_u64());
+            for c in free.into_iter().take(vm.cpus.saturating_sub(there) as usize) {
+                let mut device = c["props"].clone();
+                (device["driver"], device["id"]) = (c["type"].clone(), format!("cpu{}", device["core-id"]).into());
+                engine.ask("device_add", device).context("the processors were not added")?;
+            }
+            // Those that are too many are not taken out but left unused.
+            self.inside("Changing the processors", &format!(
+                "for i in $(seq 50); do [ -e /sys/devices/system/cpu/cpu{0} ] && break; sleep 0.1; done; for c in /sys/devices/system/cpu/cpu[0-9]*; do n=${{c##*cpu}}; f=$c/online; [ -e $f ] || continue; if [ $n -lt {1} ]; then w=1; else w=0; fi; [ $(cat $f) = $w ] || echo $w > $f || exit 1; done",
+                vm.cpus - 1, vm.cpus
+            ))?;
+            self.live.lock().unwrap().has.0 = vm.cpus;
+        }
+        if more > 0 {
+            self.inside("Adding memory", "sleep 1; for m in /sys/devices/system/memory/memory*/state; do grep -q offline $m && echo online > $m; done; true")?;
+        }
+        if memory + more != vm.memory {
+            self.tell(json!({ "notice": "the new amount of memory counts from its next start" }));
+        }
+        Ok(())
+    }
+
+    /// Makes a disk larger while the VM uses it. 0 is the system's own.
+    fn grow(&self, number: u32, mb: u64) -> Result<()> {
+        let saved = Saved::load(&self.folder)?;
+        let had = match number {
+            0 => saved.vm.disk,
+            n => saved.drives.iter().find(|d| d.number == n).context("this drive is not there")?.size,
+        };
+        ensure!(mb > had, "a disk cannot be made smaller");
+        let most = if number == 0 { crate::sizes::limits(&saved.vm.system).2 } else { 16 << 20 };
+        ensure!(mb <= most, "that is too much");
+        let node = if number == 0 { "d0".to_owned() } else { crate::drives::id(number) };
+        self.engine()?.ask("block_resize", json!({ "node-name": node, "size": mb << 20 }))?;
+        Saved::change(&self.folder, |s| match s.drives.iter_mut().find(|d| d.number == number) {
+            Some(d) => d.size = mb,
+            None => s.vm.disk = mb,
+        })?;
+        self.tell(json!({ "saved": true }));
+        // Otherwise it does the same at its next start.
+        if !saved.vm.is_iso() && self.live.lock().unwrap().guest.ready() {
+            self.inside("Making the disk larger", &crate::drives::fill(number))?;
+        }
+        Ok(())
+    }
+
+    fn inside(&self, task: &str, run: &str) -> Result<()> {
+        self.work(task, |guest, out| {
+            let (text, code) = guest.run(true, run)?;
+            out(&text);
+            ensure!(code == 0, "{}", text.trim());
+            Ok(())
+        })
+    }
+
+    fn add_drive(&self, mb: u64) -> Result<()> {
+        let saved = Saved::load(&self.folder)?;
+        ensure!(!saved.vm.is_iso() || saved.vm.virtio, "with the hardware this VM has, a drive is added while it is shut down");
+        ensure!((1..=16 << 20).contains(&mb), "that is too much");
+        let disks = self.live.lock().unwrap().disks.clone().context("the VM is not running")?;
+        let engine = self.engine()?;
+        let program = self.system.0.program(&self.system.1, "qemu-img");
+        let drive = crate::drives::make(&crate::disk::Tool { program: &program, key: self.key.as_ref() }, &self.folder, mb)?;
+        let file = self.folder.join(drive.file());
+        let added = (|| {
+            let (image, device) = engine::drive(drive.number, disks.image(&file, self.key.as_ref(), true)?);
+            engine.ask("blockdev-add", image)?;
+            if let Err(e) = engine.ask("device_add", device) {
+                let _ = engine.ask("blockdev-del", json!({ "node-name": drive.id() }));
+                return Err(e);
+            }
+            Saved::change(&self.folder, |s| crate::drives::has(s, &drive))
+        })();
+        if added.is_err() {
+            let _ = fs::remove_file(&file);
+        }
+        added?;
+        self.tell(json!({ "saved": true }));
+        if self.live.lock().unwrap().guest.ready() { self.apps() } else { Ok(()) }
+    }
+
+    fn remove_drive(&self, number: u32) -> Result<()> {
+        let saved = Saved::load(&self.folder)?;
+        let drive = saved.drives.iter().find(|d| d.number == number).context("this drive is not there")?;
+        // In another system nobody can say whether it is in use.
+        ensure!(!saved.vm.is_iso(), "shut it down first, so that nothing on the drive is in use");
+        ensure!(self.live.lock().unwrap().guest.ready(), "wait until it has started");
+        self.inside("Taking out the drive", &crate::drives::let_go(number))?;
+        let engine = self.engine()?;
+        engine.ask("device_del", json!({ "id": format!("hd{number}") }))?;
+        // It goes when the VM's system has let go of it.
+        let end = Instant::now() + Duration::from_secs(15);
+        while let Err(e) = engine.ask("blockdev-del", json!({ "node-name": drive.id() })) {
+            ensure!(Instant::now() < end, "the VM did not let go of the drive: {e:#}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Saved::change(&self.folder, |s| s.drives.retain(|d| d.number != number))?;
+        self.tell(json!({ "saved": true }));
+        if let Some(disks) = &self.live.lock().unwrap().disks {
+            disks.close(&self.folder.join(drive.file()));
+        }
+        // The engine's connection to it may take a moment to end.
+        let end = Instant::now() + Duration::from_secs(5);
+        while fs::remove_file(self.folder.join(drive.file())).is_err() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !self.folder.join(drive.file()).exists() {
+            return Ok(());
+        }
+        fs::remove_file(self.folder.join(drive.file())).context("the drive's file could not be deleted")
     }
 
     fn when_ready(self: &Arc<Self>, guest: &Arc<Guest>) {
@@ -545,6 +701,10 @@ impl Runner {
                     self.gave(|g| g.network = text);
                 }
             }
+        }
+        // It may have been changed while it started.
+        if let Err(e) = Saved::load(&self.folder).and_then(|s| self.resize(&s.vm)) {
+            self.log.say(&format!("its hardware was not changed: {e:#}"));
         }
         let _ = self.sync();
     }
@@ -668,17 +828,18 @@ impl Runner {
         self.live.lock().unwrap().qmp.clone().context("the VM is not running")
     }
 
-    /// Like the power button of a PC.
-    fn shut_down(&self) -> Result<()> {
+    /// Asks the system in the VM to shut down, and with `again` to start after
+    /// that. Without a guest agent this is the power button of a PC.
+    fn shut_down(&self, again: bool) -> Result<()> {
         let guest = {
             let mut live = self.live.lock().unwrap();
-            live.ending = true;
+            (live.ending, live.again) = (!again, again);
             live.guest.clone()
         };
-        self.set(|s| s.state = State::Stopping);
+        self.set(|s| s.state = if again { State::Restarting } else { State::Stopping });
         if guest.ready() {
-            // The desktop may keep the power button to itself.
-            std::thread::spawn(move || drop(guest.run(true, "systemctl poweroff")));
+            // The desktop may keep the power button to itself. Alpine has no systemctl.
+            std::thread::spawn(move || drop(guest.run(true, "systemctl poweroff || poweroff")));
             return Ok(());
         }
         // It may have come up after it was last looked for.
@@ -748,7 +909,14 @@ impl Runner {
 
     fn answer(&self, m: &Value, out: &mut dyn FnMut(&str)) -> Result<Value> {
         match m["op"].as_str().unwrap_or_default() {
-            "shutdown" => self.shut_down()?,
+            "shutdown" => self.shut_down(false)?,
+            "reboot" => self.shut_down(true)?,
+            // Like the reset button of a PC.
+            "reset" => {
+                let engine = self.engine()?;
+                self.live.lock().unwrap().ending = false;
+                engine.ask("system_reset", json!({}))?;
+            }
             "kill" => {
                 self.live.lock().unwrap().ending = true;
                 self.engine()?.ask("quit", json!({}))?;
@@ -760,6 +928,7 @@ impl Runner {
                 let saved = Saved::load(&self.folder)?;
                 self.bridge.set(clip_options(&saved));
                 *self.allow.lock().unwrap() = saved.vm.allow.clone();
+                self.resize(&saved.vm)?;
                 if saved.vm.is_iso() {
                     self.change_dvds(&saved)?;
                 }
@@ -767,6 +936,9 @@ impl Runner {
                     self.sync()?;
                 }
             }
+            "grow" => self.grow(m["drive"].as_u64().unwrap_or(0) as u32, m["mb"].as_u64().unwrap_or(0))?,
+            "add-drive" => self.add_drive(m["mb"].as_u64().unwrap_or(0))?,
+            "remove-drive" => self.remove_drive(m["drive"].as_u64().unwrap_or(0) as u32)?,
             "exec" if Saved::load(&self.folder)?.vm.is_iso() => {
                 let windows = Saved::load(&self.folder)?.vm.os == "windows";
                 let limit = Duration::from_secs(m["seconds"].as_u64().unwrap_or(60).clamp(1, 615));
@@ -775,8 +947,8 @@ impl Runner {
                 return Ok(code.into());
             }
             "install" => {
-                let ids: Vec<&str> = m["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                self.agent.install(&ids)?;
+                let apps: Vec<&str> = m["apps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                self.agent.install(&apps)?;
                 self.tell(json!({ "notice": "Installing. See the window in the VM" }));
             }
             "exec" => {
@@ -824,12 +996,13 @@ impl Runner {
                 continue;
             };
             let blocks = qmp.ask("query-blockstats", json!({})).unwrap_or_default();
-            let blocks = blocks.as_array().and_then(|b| b.iter().find(|b| b["qdev"].is_string())).map(|b| b["stats"].clone()).unwrap_or_default();
+            // All its drives together.
+            let bytes = |what: &str| blocks.as_array().map_or(0., |b| b.iter().filter(|b| b["qdev"].is_string()).filter_map(|b| b["stats"][what].as_f64()).sum());
             let carried = self.traffic.each_ref().map(|t| [t.down.load(Relaxed) as f64, t.up.load(Relaxed) as f64]);
             let now = [
                 engine::cpu_seconds(engine.as_raw_handle() as _),
-                blocks["rd_bytes"].as_f64().unwrap_or(0.),
-                blocks["wr_bytes"].as_f64().unwrap_or(0.),
+                bytes("rd_bytes"),
+                bytes("wr_bytes"),
             ];
             if ready && guest.ready() && (second % 5 == 0 || inside.is_empty()) {
                 let (text, _) = guest.run(true, "awk '/MemTotal/{t=$2}/MemAvailable/{print (t-$2)*1024}' /proc/meminfo; df -B1 --output=used / | tail -1").unwrap_or_default();
@@ -902,7 +1075,7 @@ impl Runner {
         let r = self.clone();
         crate::tray::when_windows_ends("The VM is being shut down", move || {
             r.log.say("Windows is being shut down");
-            let _ = r.shut_down();
+            let _ = r.shut_down(false);
             let end = Instant::now() + Duration::from_secs(60);
             while !r.over.load(Relaxed) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(100));

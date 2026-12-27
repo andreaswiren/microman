@@ -32,7 +32,7 @@ impl Microman {
     /// Shows just these VMs on the Workspace page.
     pub fn open_tiles(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
         self.tiles.hidden = self.with_screen().into_iter().filter(|n| !names.contains(n)).collect();
-        self.tiles.full = None;
+        (self.tiles.full, self.tiles.own) = (None, None);
         self.tiles.active = names.first().cloned();
         self.tiles.order = names;
         self.go(Page::Workspace, cx);
@@ -253,7 +253,7 @@ impl Microman {
             ))
         });
         let empty = groups.is_empty();
-        let body = v_flex().gap_6().children(self.engine_line(cx)).children(self.making_lines(cx)).children(groups).when(empty, |d| {
+        let body = v_flex().gap_6().children(self.engine_line(cx)).children(self.making_lines(cx)).children(self.terminal_offer(cx)).children(groups).when(empty, |d| {
             d.child(note("You have no VMs yet.".into(), &t)).child(h_flex().child(Button::new("first-vm").label("New VM").icon(icon("plus")).primary().on_click(
                 cx.listener(|this, _, window, cx| {
                     let draft = this.new_vm();

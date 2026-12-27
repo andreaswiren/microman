@@ -1097,7 +1097,7 @@ mod tests {
     fn builtin_templates_are_valid() {
         let lib = Library::builtin().unwrap();
         assert_eq!(lib.systems.len(), 10);
-        assert_eq!(lib.apps.len(), 41);
+        assert_eq!(lib.apps.len(), 45);
         assert_eq!(lib.networks.len(), 4);
         assert!(lib.vms.is_empty());
     }

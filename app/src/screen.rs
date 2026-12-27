@@ -583,6 +583,13 @@ impl Screen {
         Some(picture)
     }
 
+    /// The picture on the graphics card and its size, if the window can take it there.
+    pub fn shared(&self) -> Option<(Arc<gpui_renderer_d3d11::shared::SharedPicture>, (u32, u32))> {
+        let state = self.state.lock().unwrap();
+        let texture = state.texture.as_ref()?;
+        Some((texture.shared()?, texture.size()))
+    }
+
     /// The VM's pointer, if it is newer than `seen`.
     pub fn pointer(&self, seen: u64) -> Option<Pointer> {
         let state = self.state.lock().unwrap();

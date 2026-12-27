@@ -5,7 +5,7 @@
 Tick apps when you make a VM, or later on the VM's page under **Apps**.
 
 - Search by name, package or what it is for. **Up**, **Down** and **Enter** choose without the mouse.
-- **Chosen** and **Changes** show only those. The line below the list undoes one change at a time. Nothing happens before **Apply**.
+- **Chosen** and **Changes** show only those. Each app in the list says **To install** or **To remove**. Click it again to undo that. Nothing happens before **Apply**.
 - The information button shows where an app comes from and what to know before you add it.
 
 ## 3D programs

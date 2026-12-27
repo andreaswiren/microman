@@ -300,7 +300,7 @@ impl Microman {
         let again_shown = !password.read(cx).value().is_empty();
         let mut login = vec![
             row("vault", "From the credential store", "Fills in the user name and password", &t).child(self.pick_login(new, cx)),
-            row("user-round", "User name", "Small letters, digits, - and _ || Small letters, digits, - and _. Files and settings stay when you change it", &t).child(field(user, "User name in the VM")),
+            row("user-round", "User name in the VM", "What you log in with, not the VM's name || What you log in to the system in the VM with. Small letters, digits, - and _. Files and settings stay when you change it", &t).child(field(user, "User name in the VM")),
             row("key-round", "Password", state, &t).child(hidden(password, "Password in the VM")),
         ];
         if again_shown {

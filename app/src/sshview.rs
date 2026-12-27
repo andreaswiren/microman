@@ -174,6 +174,13 @@ impl Microman {
             let menu = menu
                 .item(PopupMenuItem::new("Connect").icon(icon("plug")).on_click(move |_, window, cx| one.update(cx, |this, cx| this.connect(&id, window, cx))))
                 .item(PopupMenuItem::new("Edit").icon(icon("pencil")).on_click(move |_, window, cx| two.update(cx, |this, cx| this.edit_connection(edit.clone(), window, cx))));
+            let menu = match c.kind {
+                crate::ssh::Kind::Rdp => {
+                    let (app, tile) = (app.clone(), crate::rdpview::tile_of(&c.id));
+                    menu.item(PopupMenuItem::new("Show in the workspace").icon(icon("layout-dashboard")).on_click(move |_, window, cx| app.update(cx, |this, cx| this.add_tile(&tile, window, cx))))
+                }
+                _ => menu,
+            };
             mover(menu, window, cx)
                 .item(PopupMenuItem::separator())
                 .item(PopupMenuItem::new("Delete").icon(icon("trash")).danger().on_click(move |_, window, cx| Self::ask_delete_connection(delete.id.clone(), delete.name.clone(), three.clone(), window, cx)))

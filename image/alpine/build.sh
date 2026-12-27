@@ -52,7 +52,7 @@ grub-install --target=i386-pc --boot-directory=$R/boot --modules='part_msdos ext
 cat > $R/boot/grub/grub.cfg <<G
 set timeout=0
 menuentry "Alpine Linux" {
-  linux /boot/vmlinuz-virt root=UUID=$UUID rootfstype=ext4 modules=virtio_pci,virtio_blk,ext4 console=ttyS0 console=tty0 quiet
+  linux /boot/vmlinuz-virt root=UUID=$UUID rootfstype=ext4 modules=virtio_pci,virtio_blk,ext4 console=tty0 console=ttyS0 quiet
   initrd /boot/initramfs-virt
 }
 G

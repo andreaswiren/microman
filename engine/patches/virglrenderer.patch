@@ -1904,6 +1904,44 @@ index d2f928e..f1a4949 100644
     case VIRTGPU_DRM_CAPSET_DRM:
        *max_ver = 0;
        *max_size = drm_renderer_capset(NULL);
+diff --git a/src/vrend/vrend_blitter.c b/src/vrend/vrend_blitter.c
+index f829115..c55b462 100644
+--- a/src/vrend/vrend_blitter.c
++++ b/src/vrend/vrend_blitter.c
+@@ -123,8 +123,33 @@ prog_key_to_uint64( struct blit_prog_key prog_key )
+    return pu.u;
+ }
+ 
++/* These shaders say that they need OpenGL ES 3.1, which only the ones for
++ * multisample textures do. On a host with 3.0 those need ANGLE's extension. */
++static bool blit_shader_for_es30(const char *buf, char *out, size_t size)
++{
++   static const char v31[] = "#version 310 es\n";
++   static const char ms[] = "#extension GL_OES_texture_storage_multisample_2d_array: require\n";
++
++   if (epoxy_is_desktop_gl() || epoxy_gl_version() >= 31 ||
++       strncmp(buf, v31, sizeof(v31) - 1))
++      return false;
++   buf += sizeof(v31) - 1;
++
++   const char *skip = strstr(buf, ms);
++   int before = skip ? (int)(skip - buf) : (int)strlen(buf);
++   int len = snprintf(out, size, "#version 300 es\n%s%.*s%s",
++                      vrend_has_angle_multisample() ?
++                         "#extension GL_ANGLE_texture_multisample : enable\n" : "",
++                      before, buf, skip ? skip + sizeof(ms) - 1 : "");
++   return len > 0 && (size_t)len < size;
++}
++
+ static GLint blit_shader_build_and_check(GLenum shader_type, const char *buf)
+ {
++   char es30[4608];
++   if (blit_shader_for_es30(buf, es30, sizeof(es30)))
++      buf = es30;
++
+    GLint param;
+    GLint id = glCreateShader(shader_type);
+    glShaderSource(id, 1, (const char **)&buf, NULL);
 diff --git a/src/vrend/vrend_decode.c b/src/vrend/vrend_decode.c
 index 7774a25..8ae44f8 100644
 --- a/src/vrend/vrend_decode.c
@@ -1917,8 +1955,96 @@ index 7774a25..8ae44f8 100644
     if (!dctx)
        return NULL;
  
+diff --git a/src/vrend/vrend_formats.c b/src/vrend/vrend_formats.c
+index 14bb7fc..4af6433 100644
+--- a/src/vrend/vrend_formats.c
++++ b/src/vrend/vrend_formats.c
+@@ -22,6 +22,9 @@
+  *
+  **************************************************************************/
+ #include <epoxy/gl.h>
++#ifdef HAVE_EPOXY_EGL_H
++#include <epoxy/egl.h>
++#endif
+ 
+ #include "vrend_renderer.h"
+ #include "util/u_memory.h"
+@@ -645,6 +648,41 @@ void vrend_check_texture_storage(struct vrend_format_table *table)
+    }
+ }
+ 
++/* OpenGL ES 3.0 on Direct3D 11 (ANGLE) has multisample textures, but only as an
++ * extension, whose functions have names of their own that epoxy does not know. */
++static PFNGLTEXSTORAGE2DMULTISAMPLEPROC angle_tex_storage_2d_multisample;
++static PFNGLGETMULTISAMPLEFVPROC angle_get_multisamplefv;
++
++bool vrend_use_angle_multisample(void)
++{
++#ifdef HAVE_EPOXY_EGL_H
++   if (epoxy_is_desktop_gl() || epoxy_gl_version() >= 31 ||
++       !epoxy_has_gl_extension("GL_ANGLE_texture_multisample"))
++      return false;
++   angle_tex_storage_2d_multisample = (PFNGLTEXSTORAGE2DMULTISAMPLEPROC)
++      eglGetProcAddress("glTexStorage2DMultisampleANGLE");
++   angle_get_multisamplefv = (PFNGLGETMULTISAMPLEFVPROC)
++      eglGetProcAddress("glGetMultisamplefvANGLE");
++   return angle_tex_storage_2d_multisample && angle_get_multisamplefv;
++#else
++   return false;
++#endif
++}
++
++bool vrend_has_angle_multisample(void)
++{
++   return angle_tex_storage_2d_multisample != NULL;
++}
++
++void vrend_tex_storage_2d_multisample(GLenum target, GLsizei samples, GLenum format,
++                                      GLsizei width, GLsizei height)
++{
++   if (angle_tex_storage_2d_multisample)
++      angle_tex_storage_2d_multisample(target, samples, format, width, height, GL_TRUE);
++   else
++      glTexStorage2DMultisample(target, samples, format, width, height, GL_TRUE);
++}
++
+ void vrend_check_texture_multisample(struct vrend_format_table *table,
+                                      bool enable_storage)
+ {
+@@ -660,8 +698,8 @@ void vrend_check_texture_multisample(struct vrend_format_table *table,
+          glGenTextures(1, &tex_id);
+          glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, tex_id);
+          if (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE) {
+-            glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 2,
+-                                      table[i].internalformat, 32, 32, GL_TRUE);
++            vrend_tex_storage_2d_multisample(GL_TEXTURE_2D_MULTISAMPLE, 2,
++                                             table[i].internalformat, 32, 32);
+          } else {
+             glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 2,
+                                     table[i].internalformat, 32, 32, GL_TRUE);
+@@ -726,7 +764,7 @@ unsigned vrend_renderer_query_multisample_caps(unsigned max_samples, struct virg
+          continue;
+       glGenTextures(1, &tex);
+       glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, tex);
+-      glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, test_num_samples[i], GL_RGBA32F, 64, 64, GL_TRUE);
++      vrend_tex_storage_2d_multisample(GL_TEXTURE_2D_MULTISAMPLE, test_num_samples[i], GL_RGBA32F, 64, 64);
+       status = glGetError();
+       if (status == GL_NO_ERROR) {
+          glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+@@ -739,7 +777,10 @@ unsigned vrend_renderer_query_multisample_caps(unsigned max_samples, struct virg
+             for (unsigned k = 0; k < test_num_samples[i]; ++k) {
+                float msp[2];
+                uint32_t compressed;
+-               glGetMultisamplefv(GL_SAMPLE_POSITION, k, msp);
++               if (angle_get_multisamplefv)
++                  angle_get_multisamplefv(GL_SAMPLE_POSITION, k, msp);
++               else
++                  glGetMultisamplefv(GL_SAMPLE_POSITION, k, msp);
+                compressed = ((unsigned)(floor(msp[0] * 16.0f)) & 0xf) << 4;
+                compressed |= ((unsigned)(floor(msp[1] * 16.0f)) & 0xf);
+                caps->sample_locations[out_buf_offsets[i] + (k >> 2)] |= compressed  << (8 * (k & 3));
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 562efdc..34c5ee5 100644
+index 562efdc..bc604a4 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
 @@ -400,6 +400,13 @@ struct global_renderer_state {
@@ -2232,7 +2358,31 @@ index 562efdc..34c5ee5 100644
  
     init_features(gles ? 0 : gl_ver,
                   gles ? gl_ver : 0);
-@@ -8052,6 +8251,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
+@@ -7738,6 +7937,11 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+ 
+    vrend_check_texture_storage(tex_conv_table);
+ 
++   if (vrend_use_angle_multisample()) {
++      set_feature(feat_storage_multisample);
++      set_feature(feat_texture_multisample);
++   }
++
+    if (has_feature(feat_multisample)) {
+       vrend_check_texture_multisample(tex_conv_table,
+                                       has_feature(feat_storage_multisample));
+@@ -7748,6 +7952,11 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+       glEnable(GL_DEBUG_OUTPUT);
+    }
+ 
++   virgl_info("multisample textures: %s, RGBA8 %s\n",
++              vrend_has_angle_multisample() ? "ANGLE's" :
++              has_feature(feat_storage_multisample) ? "yes" : "no",
++              tex_conv_table[VIRGL_FORMAT_R8G8B8A8_UNORM].flags & VIRGL_TEXTURE_CAN_MULTISAMPLE ?
++              "too" : "not");
+    vrend_clicbs->destroy_gl_context(gl_context);
+    list_inithead(&vrend_state.fence_list);
+    list_inithead(&vrend_state.fence_wait_list);
+@@ -8052,6 +8261,7 @@ struct vrend_context *vrend_create_context(int id, uint32_t nlen, const char *de
     grctx->shader_cfg.max_shader_patch_varyings = vrend_state.max_shader_patch_varyings;
     grctx->shader_cfg.use_gles = vrend_state.use_gles;
     grctx->shader_cfg.use_core_profile = vrend_state.use_core_profile;
@@ -2240,7 +2390,23 @@ index 562efdc..34c5ee5 100644
     grctx->shader_cfg.use_explicit_locations = vrend_state.use_explicit_locations;
     grctx->shader_cfg.max_draw_buffers = vrend_state.max_draw_buffers;
     grctx->shader_cfg.has_arrays_of_arrays = has_feature(feat_arrays_of_arrays);
-@@ -8953,6 +9153,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+@@ -8777,9 +8987,12 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
+       if (pr->nr_samples > 1) {
+          if (format_can_texture_storage) {
+             if (gr->target == GL_TEXTURE_2D_MULTISAMPLE) {
+-               glTexStorage2DMultisample(gr->target, pr->nr_samples,
+-                                         internalformat, pr->width0, pr->height0,
+-                                         GL_TRUE);
++               vrend_tex_storage_2d_multisample(gr->target, pr->nr_samples,
++                                                internalformat, pr->width0, pr->height0);
++            } else if (vrend_has_angle_multisample()) {
++               virgl_error("No arrays of multisample textures on this host\n");
++               glBindTexture(gr->target, 0);
++               return EINVAL;
+             } else {
+                glTexStorage3DMultisample(gr->target, pr->nr_samples,
+                                          internalformat, pr->width0, pr->height0, pr->array_size,
+@@ -8953,6 +9166,11 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
        glDeleteRenderbuffers(1, &res->rbo_id);
     }
  
@@ -2252,7 +2418,7 @@ index 562efdc..34c5ee5 100644
     if (has_bit(res->storage_bits, VREND_STORAGE_GL_MEMOBJ)) {
        glDeleteMemoryObjectsEXT(1, &res->memobj);
     }
-@@ -8989,6 +9194,34 @@ static void iov_buffer_upload(void *cookie, uint32_t doff, void *src, int len)
+@@ -8989,6 +9207,34 @@ static void iov_buffer_upload(void *cookie, uint32_t doff, void *src, int len)
     glBufferSubData(d->target, d->box->x + doff, len, src);
  }
  
@@ -2287,7 +2453,7 @@ index 562efdc..34c5ee5 100644
  static void vrend_scale_depth(void *ptr, int size, float scale_val)
  {
     GLuint *ival = ptr;
-@@ -9128,6 +9361,10 @@ static inline bool resource_contains_box(struct vrend_resource *res,
+@@ -9128,6 +9374,10 @@ static inline bool resource_contains_box(struct vrend_resource *res,
                  box->x > width || box->y > height || box->z > depth))
        return false;
  
@@ -2298,7 +2464,7 @@ index 562efdc..34c5ee5 100644
     end_x = (int64_t) box->x + (int64_t) box->width;
     end_y = (int64_t) box->y + (int64_t) box->height;
     end_z = (int64_t) box->z + (int64_t) box->depth;
-@@ -9179,16 +9416,16 @@ static bool check_iov_bounds(struct vrend_resource *res,
+@@ -9179,16 +9429,16 @@ static bool check_iov_bounds(struct vrend_resource *res,
                               const struct vrend_transfer_info *info,
                               const struct iovec *iov, int num_iovs)
  {
@@ -2319,7 +2485,7 @@ index 562efdc..34c5ee5 100644
        if (info->stride < min_stride)
           return false;
        valid_stride = info->stride;
-@@ -9202,16 +9439,19 @@ static bool check_iov_bounds(struct vrend_resource *res,
+@@ -9202,16 +9452,19 @@ static bool check_iov_bounds(struct vrend_resource *res,
      * specified use the image layer_stride for the specified level.
      */
     if (info->layer_stride) {
@@ -2341,7 +2507,7 @@ index 562efdc..34c5ee5 100644
     }
  
     /* Calculate the size required for the transferred data, based on the
-@@ -9310,7 +9550,7 @@ static void vrend_collapse_data_r16g16b16x16(uint64_t size, void *data) {
+@@ -9310,7 +9563,7 @@ static void vrend_collapse_data_r16g16b16x16(uint64_t size, void *data) {
     }
  }
  
@@ -2350,7 +2516,7 @@ index 562efdc..34c5ee5 100644
                                               struct vrend_resource *res,
                                               const struct iovec *iov, int num_iovs,
                                               const struct vrend_transfer_info *info)
-@@ -9333,6 +9573,12 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+@@ -9333,6 +9586,12 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
  
     if (has_bit(res->storage_bits, VREND_STORAGE_GL_BUFFER)) {
        GLuint map_flags = GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_WRITE_BIT;
@@ -2363,7 +2529,7 @@ index 562efdc..34c5ee5 100644
        struct virgl_sub_upload_data d;
        d.box = info->box;
        d.target = res->target;
-@@ -9341,10 +9587,14 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+@@ -9341,10 +9600,14 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
           map_flags |= GL_MAP_UNSYNCHRONIZED_BIT;
  
        glBindBufferARB(res->target, res->gl_id);
@@ -2381,7 +2547,7 @@ index 562efdc..34c5ee5 100644
        } else {
           vrend_read_from_iovec(iov, num_iovs, info->offset, data, info->box->width);
           glUnmapBuffer(res->target);
-@@ -9613,6 +9863,18 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+@@ -9613,6 +9876,18 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
     return 0;
  }
  
@@ -2400,7 +2566,7 @@ index 562efdc..34c5ee5 100644
  static uint32_t vrend_get_texture_depth(struct vrend_resource *res, uint32_t level)
  {
     uint32_t depth = 1;
-@@ -9708,7 +9970,7 @@ static int vrend_transfer_send_getteximage(struct vrend_resource *res,
+@@ -9708,7 +9983,7 @@ static int vrend_transfer_send_getteximage(struct vrend_resource *res,
     return 0;
  }
  
@@ -2409,7 +2575,7 @@ index 562efdc..34c5ee5 100644
                            int idx, uint32_t level, uint32_t layer,
                            GLint x, GLint y,
                            GLsizei width, GLsizei height,
-@@ -9716,7 +9978,11 @@ static void do_readpixels(struct vrend_resource *res,
+@@ -9716,7 +9991,11 @@ static void do_readpixels(struct vrend_resource *res,
                            GLsizei bufSize, void *data)
  {
     GLuint fb_id;
@@ -2421,7 +2587,7 @@ index 562efdc..34c5ee5 100644
     glGenFramebuffers(1, &fb_id);
     glBindFramebuffer(GL_FRAMEBUFFER, fb_id);
  
-@@ -9764,7 +10030,17 @@ static void do_readpixels(struct vrend_resource *res,
+@@ -9764,7 +10043,17 @@ static void do_readpixels(struct vrend_resource *res,
     else
        glReadPixels(x, y, width, height, format, type, data);
  
@@ -2439,7 +2605,7 @@ index 562efdc..34c5ee5 100644
  }
  
  static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
-@@ -9775,7 +10051,7 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
+@@ -9775,7 +10064,7 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
     char *myptr = (char*)iov[0].iov_base + info->offset;
     int need_temp = 0;
     char *data;
@@ -2448,7 +2614,7 @@ index 562efdc..34c5ee5 100644
     GLenum format, type;
     GLint y1;
     uint64_t send_size = 0;
-@@ -9783,7 +10059,7 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
+@@ -9783,7 +10072,7 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
     int elsize = util_format_get_blocksize(res->base.format);
     float depth_scale;
     int row_stride = info->stride / elsize;
@@ -2457,7 +2623,7 @@ index 562efdc..34c5ee5 100644
  
     vrend_use_program(NULL);
  
-@@ -9840,7 +10116,7 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
+@@ -9840,7 +10129,7 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
           return EINVAL;
        }
  
@@ -2466,7 +2632,7 @@ index 562efdc..34c5ee5 100644
        if (!data) {
           virgl_error("Memory allocation failed for %"PRIu64"\n", send_size);
           return ENOMEM;
-@@ -9852,7 +10128,8 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
+@@ -9852,7 +10141,8 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
           row_stride = util_format_get_nblocksx(res->base.format, u_minify(res->base.width0, info->level));
     }
  
@@ -2476,7 +2642,7 @@ index 562efdc..34c5ee5 100644
  
     if (actually_invert)
        y1 = h - info->box->y - info->box->height;
-@@ -9890,8 +10167,27 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
+@@ -9890,8 +10180,27 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
        }
     }
  
@@ -2506,7 +2672,7 @@ index 562efdc..34c5ee5 100644
  
     /* on GLES, texture-backed BGR* resources are always stored with RGB* internal format, but
      * the guest will expect to readback the data in BGRA format.
-@@ -9910,15 +10206,6 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
+@@ -9910,15 +10219,6 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
        else
           vrend_scale_depth(data, send_size, depth_scale);
     }
@@ -2522,7 +2688,7 @@ index 562efdc..34c5ee5 100644
  
     if (need_temp) {
        write_transfer_data(&res->base, iov, num_iovs, data,
-@@ -9927,7 +10214,8 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
+@@ -9927,7 +10227,8 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
        free(data);
     }
  
@@ -2532,7 +2698,7 @@ index 562efdc..34c5ee5 100644
  
     return 0;
  }
-@@ -9968,6 +10256,7 @@ static int vrend_renderer_transfer_send_iov(struct vrend_context *ctx,
+@@ -9968,6 +10269,7 @@ static int vrend_renderer_transfer_send_iov(struct vrend_context *ctx,
                                              const struct iovec *iov, int num_iovs,
                                              const struct vrend_transfer_info *info)
  {
@@ -2540,7 +2706,7 @@ index 562efdc..34c5ee5 100644
     if ((is_only_bit(res->storage_bits, VREND_STORAGE_GUEST_MEMORY) ||
         has_bit(res->storage_bits, VREND_STORAGE_HOST_SYSTEM_MEMORY)) && res->iov) {
        return vrend_copy_iovec(res->iov, res->num_iovs, info->box->x,
-@@ -10691,7 +10980,7 @@ static bool resource_dest_contains_box(struct vrend_resource *src_res,
+@@ -10691,7 +10993,7 @@ static bool resource_dest_contains_box(struct vrend_resource *src_res,
     return resource_contains_box(dst_res, &dst_box, dst_level);
  }
  
@@ -2549,7 +2715,7 @@ index 562efdc..34c5ee5 100644
                                           uint32_t dst_handle, uint32_t dst_level,
                                           uint32_t dstx, uint32_t dsty, uint32_t dstz,
                                           uint32_t src_handle, uint32_t src_level,
-@@ -10825,6 +11114,22 @@ void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
+@@ -10825,6 +11127,22 @@ void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
        glEnable(GL_SCISSOR_TEST);
  }
  
@@ -2572,7 +2738,7 @@ index 562efdc..34c5ee5 100644
  
  static inline bool texture_view_compatible(enum virgl_formats src, enum virgl_formats dst)
  {
-@@ -11229,7 +11534,7 @@ static void vrend_renderer_blit_int(struct vrend_context *ctx,
+@@ -11229,7 +11547,7 @@ static void vrend_renderer_blit_int(struct vrend_context *ctx,
        glDeleteTextures(1, &blit_info.dst_view);
  }
  
@@ -2581,7 +2747,7 @@ index 562efdc..34c5ee5 100644
                           uint32_t dst_handle, uint32_t src_handle,
                           const struct pipe_blit_info *info)
  {
-@@ -11361,6 +11666,19 @@ void vrend_renderer_blit(struct vrend_context *ctx,
+@@ -11361,6 +11679,19 @@ void vrend_renderer_blit(struct vrend_context *ctx,
        vrend_pause_render_condition(ctx, false);
  }
  
@@ -2601,7 +2767,40 @@ index 562efdc..34c5ee5 100644
  void vrend_renderer_set_fence_retire(struct vrend_context *ctx,
                                       vrend_context_fence_retire retire,
                                       void *retire_data)
-@@ -12976,62 +13294,204 @@ GLint64 vrend_renderer_get_timestamp(void)
+@@ -12251,6 +12582,12 @@ static void vrend_renderer_fill_caps_v1(int gl_ver, int gles_ver, union virgl_ca
+       /* GL_MAX_VERTEX_UNIFORM_BLOCKS is omitting the ordinary uniform block, add it
+        * also reduce by 1 as we might generate a VirglBlock helper uniform block */
+       caps->v1.max_uniform_blocks = max + 1 - 1;
++      /* Direct3D 11 has exactly the 12 blocks that OpenGL ES 3.0 and OpenGL 3.1
++       * ask for. One less would take all of ES 3.0 away from the guest, so say
++       * 12. Only a shader that uses all of them and also needs the helper block
++       * does not link. */
++      if (max == 12)
++         caps->v1.max_uniform_blocks = max + 1;
+    }
+ 
+    if (has_feature(feat_depth_clamp))
+@@ -12424,6 +12761,11 @@ static void vrend_renderer_fill_caps_v2(int gl_ver, int gles_ver,  union virgl_c
+    caps->v2.host_feature_check_version = 23;
+ 
+    /* Forward host GL_RENDERER to the guest. */
++   /* Not ANGLE's, which contains the name of the graphics card: programs in the
++    * guest, among them Chromium, would take this for that maker's own driver
++    * and refuse it. */
++   if (!strncmp(renderer, "ANGLE (", 7))
++      renderer = "Direct3D 11";
+    strncpy(caps->v2.renderer, renderer, sizeof(caps->v2.renderer) - 1);
+ 
+    /* glamor reject llvmpipe, and since the renderer string is
+@@ -12565,6 +12907,7 @@ static void vrend_renderer_fill_caps_v2(int gl_ver, int gles_ver,  union virgl_c
+ 
+    if (has_feature(feat_storage_multisample))
+       caps->v1.max_samples = vrend_renderer_query_multisample_caps(caps->v1.max_samples, &caps->v2);
++   virgl_info("samples per pixel: %u\n", caps->v1.max_samples);
+ 
+    caps->v2.capability_bits |= VIRGL_CAP_TGSI_INVARIANT | VIRGL_CAP_SET_MIN_SAMPLES |
+                                VIRGL_CAP_TGSI_PRECISE | VIRGL_CAP_APP_TWEAK_SUPPORT;
+@@ -12976,62 +13319,204 @@ GLint64 vrend_renderer_get_timestamp(void)
     return v;
  }
  
@@ -2826,7 +3025,7 @@ index 562efdc..34c5ee5 100644
  }
  
  
-@@ -13595,12 +14055,29 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+@@ -13595,12 +14080,29 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
           gr->storage_bits |= VREND_STORAGE_GL_TEXTURE | VREND_STORAGE_GL_MEMOBJ;
  
           /* Create a GL texture which uses that memory as storage */
@@ -2861,7 +3060,7 @@ index 562efdc..34c5ee5 100644
           gr->is_imported = true;
        }
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index adb1213..7955aef 100644
+index adb1213..f45625f 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
 @@ -111,6 +111,10 @@ struct vrend_resource {
@@ -2875,11 +3074,32 @@ index adb1213..7955aef 100644
  
     uint32_t blob_id;
     struct list_head head;
+@@ -499,6 +503,10 @@ void vrend_build_format_list_gl(void);
+ void vrend_build_format_list_gles(void);
+ void vrend_build_emulated_format_list_gles(void);
+ void vrend_check_texture_storage(struct vrend_format_table *table);
++bool vrend_use_angle_multisample(void);
++bool vrend_has_angle_multisample(void);
++void vrend_tex_storage_2d_multisample(GLenum target, GLsizei samples, GLenum format,
++                                      GLsizei width, GLsizei height);
+ void vrend_check_texture_multisample(struct vrend_format_table *table,
+                                      bool enable_storage);
+ 
 diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
-index 6a26fdf..0c04c7f 100644
+index 6a26fdf..27f5b3a 100644
 --- a/src/vrend/vrend_shader.c
 +++ b/src/vrend/vrend_shader.c
-@@ -239,10 +239,10 @@ struct dump_ctx {
+@@ -37,6 +37,9 @@
+ 
+ #include "vrend_strbuf.h"
+ 
++/* vrend_renderer.h */
++bool vrend_has_angle_multisample(void);
++
+ /* start convert of tgsi to glsl */
+ 
+ #define INVARI_PREFIX "invariant"
+@@ -239,10 +242,10 @@ struct dump_ctx {
     uint32_t ssbo_array_base;
     uint32_t ssbo_atomic_array_base;
     uint32_t ssbo_integer_mask;
@@ -2892,7 +3112,7 @@ index 6a26fdf..0c04c7f 100644
     uint32_t images_used_mask;
     int32_t image_last_binding;
  
-@@ -1331,6 +1331,12 @@ iter_declaration(struct tgsi_iterate_context *iter,
+@@ -1331,6 +1334,12 @@ iter_declaration(struct tgsi_iterate_context *iter,
           return false;
        }
  
@@ -2905,7 +3125,7 @@ index 6a26fdf..0c04c7f 100644
        if (iter->processor.Processor == TGSI_PROCESSOR_VERTEX) {
           ctx->attrib_input_mask |= (1 << decl->Range.First);
           ctx->inputs[i].type = get_type(ctx->key->vs.attrib_signed_int_bitmask,
-@@ -1638,6 +1644,12 @@ iter_declaration(struct tgsi_iterate_context *iter,
+@@ -1638,6 +1647,12 @@ iter_declaration(struct tgsi_iterate_context *iter,
           return false;
        }
  
@@ -2918,7 +3138,7 @@ index 6a26fdf..0c04c7f 100644
        if (unlikely(decl->Range.First > decl->Range.Last)) {
           virgl_error("Wrong range: First (%u) > Last (%u)\n", decl->Range.First, decl->Range.Last);
           return false;
-@@ -2558,6 +2570,13 @@ static void emit_fragment_logicop(const struct dump_ctx *ctx,
+@@ -2558,6 +2573,13 @@ static void emit_fragment_logicop(const struct dump_ctx *ctx,
     double scale[PIPE_MAX_COLOR_BUFS];
     int mask[PIPE_MAX_COLOR_BUFS];
  
@@ -2932,7 +3152,7 @@ index 6a26fdf..0c04c7f 100644
     struct vrend_strbuf full_op_buf[PIPE_MAX_COLOR_BUFS];
     for (int i = 0; i < PIPE_MAX_COLOR_BUFS; ++i) {
        strbuf_alloc(&full_op_buf[i], 134);
-@@ -3722,7 +3741,7 @@ static bool is_integer_memory(const struct dump_ctx *ctx, enum tgsi_file_type fi
+@@ -3722,7 +3744,7 @@ static bool is_integer_memory(const struct dump_ctx *ctx, enum tgsi_file_type fi
     return false;
  }
  
@@ -2941,7 +3161,7 @@ index 6a26fdf..0c04c7f 100644
                                  uint32_t image_used_mask,
                                  const struct tgsi_full_instruction *inst,
                                  uint32_t reg_index, bool indirect)
-@@ -3731,12 +3750,15 @@ static void set_image_qualifier(struct vrend_shader_image images[],
+@@ -3731,12 +3753,15 @@ static void set_image_qualifier(struct vrend_shader_image images[],
        if (indirect) {
           while (image_used_mask)
              images[u_bit_scan(&image_used_mask)].coherent = true;
@@ -2959,7 +3179,7 @@ index 6a26fdf..0c04c7f 100644
                                   uint32_t ssbo_used_mask,
                                   const struct tgsi_full_instruction *inst,
                                   uint32_t reg_index, bool indirect)
-@@ -3745,9 +3767,12 @@ static void set_memory_qualifier(uint8_t ssbo_memory_qualifier[],
+@@ -3745,9 +3770,12 @@ static void set_memory_qualifier(uint8_t ssbo_memory_qualifier[],
        if (indirect) {
           while (ssbo_used_mask)
              ssbo_memory_qualifier[u_bit_scan(&ssbo_used_mask)] = TGSI_MEMORY_COHERENT;
@@ -2973,7 +3193,7 @@ index 6a26fdf..0c04c7f 100644
  }
  
  static void emit_store_mem(struct vrend_glsl_strbufs *glsl_strbufs, const char *dst, int writemask,
-@@ -3801,11 +3826,19 @@ translate_store(const struct dump_ctx *ctx,
+@@ -3801,11 +3829,19 @@ translate_store(const struct dump_ctx *ctx,
     }
     if (dst_reg->Register.File == TGSI_FILE_IMAGE) {
  
@@ -2994,7 +3214,7 @@ index 6a26fdf..0c04c7f 100644
  
        bool is_ms = false;
        enum vrend_type_qualifier coord_prefix = get_coord_prefix(ctx->images[dst_reg->Register.Index].decl.Resource, &is_ms, ctx->cfg->use_gles);
-@@ -3852,8 +3885,17 @@ translate_store(const struct dump_ctx *ctx,
+@@ -3852,8 +3888,17 @@ translate_store(const struct dump_ctx *ctx,
     } else if (dst_reg->Register.File == TGSI_FILE_BUFFER ||
                dst_reg->Register.File == TGSI_FILE_MEMORY) {
        enum vrend_type_qualifier dtypeprefix;
@@ -3014,7 +3234,7 @@ index 6a26fdf..0c04c7f 100644
        dtypeprefix = is_integer_memory(ctx, dst_reg->Register.File, dst_reg->Register.Index) ?
                      FLOAT_BITS_TO_INT : FLOAT_BITS_TO_UINT;
        const char *conversion = sinfo->override_no_cast[1] ? "" : get_string(dtypeprefix);
-@@ -3913,13 +3955,17 @@ translate_load(const struct dump_ctx *ctx,
+@@ -3913,13 +3958,17 @@ translate_load(const struct dump_ctx *ctx,
     if (src->Register.File == TGSI_FILE_IMAGE) {
  
        /* Bail out if we want to load from an image that is not actually used */
@@ -3034,7 +3254,7 @@ index 6a26fdf..0c04c7f 100644
  
  
        bool is_ms = false;
-@@ -3985,7 +4031,10 @@ translate_load(const struct dump_ctx *ctx,
+@@ -3985,7 +4034,10 @@ translate_load(const struct dump_ctx *ctx,
        char mydst[255], atomic_op[9], atomic_src[10];
        enum vrend_type_qualifier dtypeprefix;
  
@@ -3046,7 +3266,7 @@ index 6a26fdf..0c04c7f 100644
  
        const char *d = dst;
        char *md = mydst;
-@@ -4121,6 +4170,11 @@ translate_atomic(struct dump_ctx *ctx,
+@@ -4121,6 +4173,11 @@ translate_atomic(struct dump_ctx *ctx,
     char cas_str[128] = "";
  
     if (src->Register.File == TGSI_FILE_IMAGE) {
@@ -3058,7 +3278,7 @@ index 6a26fdf..0c04c7f 100644
       enum tgsi_return_type itype;
       get_internalformat_string(ctx->images[sinfo->sreg_index].decl.Format, &itype);
       switch (itype) {
-@@ -4167,8 +4221,11 @@ translate_atomic(struct dump_ctx *ctx,
+@@ -4167,8 +4224,11 @@ translate_atomic(struct dump_ctx *ctx,
           snprintf(ms_str, 32, ", int(%s.w)", srcs[1]);
        }
  
@@ -3072,7 +3292,7 @@ index 6a26fdf..0c04c7f 100644
  
        if (!ctx->cfg->use_gles || !inst->Src[0].Register.Indirect) {
           emit_buff(&ctx->glsl_strbufs, "%s = %s(imageAtomic%s(%s, %s(%s(%s))%s, %s(%s(%s))%s));\n",
-@@ -4200,6 +4257,11 @@ translate_atomic(struct dump_ctx *ctx,
+@@ -4200,6 +4260,11 @@ translate_atomic(struct dump_ctx *ctx,
     }
     if (src->Register.File == TGSI_FILE_BUFFER || src->Register.File == TGSI_FILE_MEMORY) {
        enum vrend_type_qualifier type;
@@ -3084,7 +3304,7 @@ index 6a26fdf..0c04c7f 100644
        if ((is_integer_memory(ctx, src->Register.File, src->Register.Index))) {
           type = INT;
           dtypeprefix = INT_BITS_TO_FLOAT;
-@@ -5414,7 +5476,9 @@ compare_shader_io(const void *vlhs, const void *vrhs)
+@@ -5414,7 +5479,9 @@ compare_shader_io(const void *vlhs, const void *vrhs)
     return lhs->sid - rhs->sid;
  }
  
@@ -3095,7 +3315,7 @@ index 6a26fdf..0c04c7f 100644
  add_missing_semantic_inputs(struct vrend_shader_io *inputs, int *num_inputs,
                              int *next_location, uint64_t sids_missing,
                              const char *prefix, char *type_prefix,
-@@ -5424,6 +5488,11 @@ add_missing_semantic_inputs(struct vrend_shader_io *inputs, int *num_inputs,
+@@ -5424,6 +5491,11 @@ add_missing_semantic_inputs(struct vrend_shader_io *inputs, int *num_inputs,
  
     while (sids_missing) {
        int sid = u_bit_scan64(&sids_missing);
@@ -3107,7 +3327,7 @@ index 6a26fdf..0c04c7f 100644
        struct vrend_shader_io *io = &inputs[*num_inputs];
        io->sid = sid;
        io->last = io->first = *next_location;
-@@ -5451,6 +5520,7 @@ add_missing_semantic_inputs(struct vrend_shader_io *inputs, int *num_inputs,
+@@ -5451,6 +5523,7 @@ add_missing_semantic_inputs(struct vrend_shader_io *inputs, int *num_inputs,
        snprintf(io->glsl_name, 128, "%s%s%d", prefix, type_prefix, sid);
        (*num_inputs)++;
     }
@@ -3115,7 +3335,7 @@ index 6a26fdf..0c04c7f 100644
  }
  
  static int
-@@ -5490,15 +5560,16 @@ add_missing_inputs(const struct dump_ctx *ctx, struct vrend_shader_io *inputs,
+@@ -5490,15 +5563,16 @@ add_missing_inputs(const struct dump_ctx *ctx, struct vrend_shader_io *inputs,
     uint64_t texcoord_missing = ctx->key->in_texcoord_expected_mask & ~texcoord_declared;
  
     const char *prefix = get_stage_input_name_prefix(ctx, ctx->prog_type);
@@ -3141,7 +3361,7 @@ index 6a26fdf..0c04c7f 100644
  
     qsort(inputs, num_inputs, sizeof(struct vrend_shader_io),
           compare_shader_io);
-@@ -5526,7 +5597,14 @@ iter_instruction(struct tgsi_iterate_context *iter,
+@@ -5526,7 +5600,14 @@ iter_instruction(struct tgsi_iterate_context *iter,
  
     if (instno == 0) {
        if (ctx->prog_type != TGSI_PROCESSOR_VERTEX)
@@ -3157,7 +3377,7 @@ index 6a26fdf..0c04c7f 100644
        handle_io_arrays(ctx);
  
        /* Vertex shader inputs are not send as arrays, but the access may still be
-@@ -5546,13 +5624,16 @@ iter_instruction(struct tgsi_iterate_context *iter,
+@@ -5546,13 +5627,16 @@ iter_instruction(struct tgsi_iterate_context *iter,
           prepare_so_movs(ctx);
  
        /* GLES doesn't allow invariant specifiers on inputs, but on GL with
@@ -3176,7 +3396,17 @@ index 6a26fdf..0c04c7f 100644
                 ctx->inputs[i].invariant = 1;
              else
                 ctx->inputs[i].invariant = 0;
-@@ -7920,6 +8001,12 @@ static void fill_sinfo(const struct dump_ctx *ctx, struct vrend_shader_info *sin
+@@ -6186,7 +6270,8 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
+       }
+ 
+       if (ctx->shader_req_bits & SHADER_REQ_SAMPLER_MS)
+-         emit_ext(glsl_strbufs, "OES_texture_storage_multisample_2d_array", "require");
++         emit_ext(glsl_strbufs, vrend_has_angle_multisample() ? "ANGLE_texture_multisample" :
++                                "OES_texture_storage_multisample_2d_array", "require");
+ 
+       if (ctx->shader_req_bits & SHADER_REQ_CONSERVATIVE_DEPTH)
+          emit_ext(glsl_strbufs, "EXT_conservative_depth", "require");
+@@ -7920,6 +8005,12 @@ static void fill_sinfo(const struct dump_ctx *ctx, struct vrend_shader_info *sin
        for (uint32_t i = 0; i < ctx->num_outputs; ++i) {
           const struct vrend_shader_io *io = &ctx->outputs[i];
           if (io->array_id  > 0) {
@@ -3189,7 +3419,7 @@ index 6a26fdf..0c04c7f 100644
              struct vrend_shader_io_array *array =
                    &sinfo->output_arrays.layout[sinfo->output_arrays.num_arrays];
              array->sid = io->sid;
-@@ -8172,6 +8259,16 @@ bool vrend_convert_shader(const struct vrend_context *rctx,
+@@ -8172,6 +8263,16 @@ bool vrend_convert_shader(const struct vrend_context *rctx,
     if (ctx.info.indirect_files & (1 << TGSI_FILE_SAMPLER))
        ctx.shader_req_bits |= SHADER_REQ_GPU_SHADER5;
  

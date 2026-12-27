@@ -18,12 +18,14 @@ mod browser;
 mod clipboard;
 mod clone;
 mod components;
+mod console;
 mod copies;
 mod credentials;
 mod engine;
 mod firewall;
 mod guest;
 mod disk;
+mod drives;
 mod files;
 mod folder;
 mod guide;
@@ -49,9 +51,11 @@ mod pages;
 mod passkey;
 mod pin;
 mod places;
+mod power;
 mod recovery;
 mod performance;
 mod release;
+mod rename;
 mod runner;
 mod sftp;
 #[cfg(any(test, feature = "driver"))]
@@ -59,6 +63,7 @@ mod sftp_server;
 mod share;
 mod far;
 mod ssh;
+mod status;
 #[cfg(any(test, feature = "driver"))]
 mod ssh_server;
 mod sshview;
@@ -77,6 +82,7 @@ mod texture;
 mod sizes;
 mod theme;
 mod tiles;
+mod tree;
 mod tpm;
 mod transfer;
 mod tray;
@@ -185,6 +191,7 @@ struct Microman {
     host: hardware::Host,
     /// What each running VM did in the last hour.
     histories: performance::Histories,
+    usage: Entity<status::Usage>,
     network: usize,
     networks: networks::Networks,
     /// Map, networks or allow-lists.
@@ -263,7 +270,7 @@ impl Microman {
                 this.add_typed(window, cx);
             }
         }));
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Optional, such as PAW contoso"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Such as PAW contoso"));
         _changes.push(cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify()));
         let (networks, follow) = networks::Networks::new(window, cx);
         _changes.extend(follow);
@@ -272,6 +279,7 @@ impl Microman {
         let (templates, follow) = templates::Templates::new(window, cx);
         _changes.extend(follow);
         let settings = Settings::load(&settings::data_folder());
+        let usage = cx.new(|cx| status::Usage::new(settings.vm_folder.clone(), cx));
         let library = settings.library();
         let (options, follow) = apps::option_fields(&library, window, cx);
         _changes.extend(follow);
@@ -339,6 +347,7 @@ impl Microman {
             range: 0,
             host: hardware::host(),
             histories: Default::default(),
+            usage,
             network: 0,
             networks,
             apps,
@@ -551,7 +560,7 @@ impl Microman {
     }
 
     fn free_name(&self, base: &str) -> String {
-        let taken = |n: &String| self.machines.iter().any(|m| m.vm.name == *n);
+        let taken = |n: &String| self.machines.iter().map(|m| &m.vm.name).chain(self.to_make.iter().map(|vm| &vm.name)).any(|v| v == n);
         let mut names = std::iter::once(base.to_owned()).chain((2..).map(|i| format!("{base} ({i})")));
         names.find(|n| !taken(n)).expect("endless")
     }
@@ -564,10 +573,6 @@ impl Microman {
         sure::sure(app, format!("Delete {name}?"), "Its disk and snapshots are deleted too. This cannot be undone.", "Delete VM", window, cx, move |this, _, cx| this.delete(&name, cx));
     }
 
-    fn ask_kill(name: String, app: Entity<Self>, window: &mut Window, cx: &mut App) {
-        let text = "Like pulling the plug: what is not saved in it is lost. Use this only if it no longer answers.";
-        sure::sure(app, format!("Turn off {name} at once?"), text, "Turn off", window, cx, move |this, _, cx| this.ask_vm(&name, json!({ "op": "kill" }), cx));
-    }
 
     /// The right-click menu of a VM.
     fn vm_menu(&self, i: usize, cx: &Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
@@ -576,6 +581,7 @@ impl Microman {
         let (vm, running, used) = (m.vm.clone(), m.running, !self.clones(&m.vm.name).is_empty());
         let (busy, ready, paused) = (!m.busy.is_empty(), m.ready() && m.status.task.is_empty(), m.status.state == runner::State::Paused);
         let (locked, protected) = (self.locked(&vm.name), self.locks.protected(&vm.name));
+        let fixed = self.fixed_name(&vm.name).is_some();
         let (mover, master) = (self.move_menu(places::vm_key(&vm.name), cx), vm.master);
         move |menu, window, cx| {
             let item = |label: &str, image: &str, f: fn(&mut Self, &Vm, &mut Window, &mut Context<Self>)| {
@@ -608,20 +614,23 @@ impl Microman {
                     .item(PopupMenuItem::separator())
                     .item(back_up)
                     .item(template)
+                    .item(item("Rename", "pencil", |this, vm, window, cx| this.ask_rename(vm.name.clone(), window, cx)).disabled(fixed))
                     .item(item("Turn back to normal VM", "lock-open", |this, vm, _, cx| this.make_master(&vm.name, false, cx)).disabled(used))
                     .item(PopupMenuItem::separator())
                     .item(delete);
             }
             let menu = match running {
                 true if paused => menu.item(item("Continue", "play", |this, vm, _, cx| this.ask_vm(&vm.name, json!({ "op": "continue" }), cx))),
-                true => menu.item(item("Shut down", "power", |this, vm, _, cx| this.ask_vm(&vm.name, json!({ "op": "shutdown" }), cx))),
+                true => menu,
                 false => menu.item(item("Start", "play", |this, vm, _, cx| this.start(&vm.name, cx)).disabled(busy)),
             };
             let menu = if running {
-                menu.item(item("Turn off at once", "circle-x", |_, vm, window, cx| Self::ask_kill(vm.name.clone(), cx.entity(), window, cx)))
+                let (app, vm) = (app.clone(), vm.name.clone());
+                menu.submenu_with_icon(Some(icon("power")), "Power", window, cx, move |menu, _, _| power::items(menu, &app, &vm))
             } else {
                 menu
             };
+            let menu = menu.item(item("Show in the workspace", "layout-dashboard", |this, vm, window, cx| this.add_tile(&vm.name, window, cx)).disabled(busy));
             let menu = menu.item(
                 item("Open in own window", "square-arrow-out-up-right", |this, vm, _, cx| this.pop_out(vm.name.clone(), cx))
                     .disabled(!running),
@@ -635,7 +644,7 @@ impl Microman {
                 .item(item("Take snapshot", "camera", |this, vm, _, cx| this.snapshot(&vm.name, cx)).disabled(running || busy))
                 .item(item("Clone", "copy-plus", |this, vm, window, cx| this.new_clone(&vm.name, window, cx)).disabled(running || busy))
                 .item(item("Make master template", "layers", |this, vm, _, cx| this.make_master(&vm.name, true, cx)).disabled(running || busy))
-                .item(template)
+                .item(item("Rename", "pencil", |this, vm, window, cx| this.ask_rename(vm.name.clone(), window, cx)).disabled(fixed))
                 .item(PopupMenuItem::separator());
             // A menu is cut off when it is higher than 450 pixels, so its pages are in one of their own.
             let (pages, of) = (app.clone(), vm.clone());
@@ -645,11 +654,13 @@ impl Microman {
                     PopupMenuItem::new(label.to_owned()).icon(icon(image)).on_click(move |_, _, cx| app.update(cx, |this, cx| this.open_tab(&name, tab, cx)))
                 };
                 let (app, name) = (pages.clone(), of.name.clone());
+                let (saver, kept) = (pages.clone(), of.clone());
                 menu.item(open("Performance", "chart-line", 1).disabled(!running))
                     .item(open("Hardware", "cpu", 2))
                     .item(open("Apps", "package", 3).disabled(of.is_iso()))
                     .item(open("Copying and sharing", "clipboard", 4).disabled(of.is_iso()))
                     .item(open("Login and setup", "user-round", 5))
+                    .item(PopupMenuItem::new("Save as template file").icon(icon("braces")).on_click(move |_, window, cx| saver.update(cx, |this, cx| this.save_as_template(&kept, window, cx))))
                     .item(PopupMenuItem::new("Allow-list").icon(icon("shield")).on_click(move |_, _, cx| app.update(cx, |this, cx| this.open_allow_list(&name, cx))))
             });
             mover(menu, window, cx)
@@ -913,6 +924,9 @@ impl Microman {
             vm.name.clone(),
             h_flex()
                 .gap_2()
+                .child(Button::new("rename").icon(icon("pencil")).ghost().disabled(self.fixed_name(&vm.name).is_some()).accessibility_label("Rename the VM").tooltip(self.fixed_name(&vm.name).unwrap_or("Rename")).on_click(cx.listener(
+                    move |this, _, window, cx| this.ask_rename(this.machines[i].vm.name.clone(), window, cx),
+                )))
                 .child(Button::new("backup").label("Back up").icon(icon("archive")).disabled(running || busy).tooltip(if running { "Shut down the VM first" } else { "Compress it into one file" }).on_click(cx.listener(
                     move |this, _, _, cx| {
                         let name = this.machines[i].vm.name.clone();
@@ -945,10 +959,11 @@ impl Microman {
                     let name = this.machines[i].vm.name.clone();
                     this.fullscreen(&name, false, window, cx);
                 }))))
+                .when(running, |d| d.children(self.eject_button(&vm.name, "page", cx)).children(self.power_buttons(&vm.name, cx)))
                 .child(
                     Button::new("power")
                         .label(if paused { "Continue" } else if running { "Shut down" } else { "Start" })
-                        .disabled(busy || m.status.state == runner::State::Stopping)
+                        .disabled(busy || matches!(m.status.state, runner::State::Stopping | runner::State::Restarting))
                         .icon(if running { icon("power") } else { icon("play") })
                         .when(!running, |b| b.primary())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -961,58 +976,55 @@ impl Microman {
                 )),
             v_flex().gap_6().child(tabs).children(state).map(|d| match other {
                 Some(other) => d.child(other),
-                None => d.child(screen).children(strip).child(
-                    h_flex()
-                        .items_start()
-                        .gap_6()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_6()
-                                .child(look::card("Machine", &t, vec![
-                                    look::row("monitor", "System", desktop_name, &t).child(look::value(system_name, &t)),
-                                    look::row("cpu", "Processors", "", &t).child(look::value(vm.cpus.to_string(), &t)),
-                                    look::row("memory-stick", "Memory", "", &t).child(look::value(sizes::amount(vm.memory), &t)),
-                                    look::row("hard-drive", "Disk", format!("Takes {} on this PC now", machines::size(m.files)), &t).child(look::value(format!("Up to {}", sizes::amount(vm.disk)), &t)),
-                                    folder,
-                                ]))
-                                .children(family)
-                                .child(look::card("Kept copies", &t, [
-                                    (!master).then(|| look::tall("camera", "Snapshots", "Points to go back to || Points to go back to, taken while the VM is shut down", &t, snapshots)),
-                                    Some(look::tall("archive", "Backups", "The whole VM in one compressed file", &t, backups)),
-                                ].into_iter().flatten().collect())),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_6()
-                                .child(look::card("Protection", &t, vec![
-                                    encryption,
-                                    look::tall("key-round", "Lock", "", &t, passkeys).pt_1(),
-                                    look::row("network", "Network", adapters, &t),
-                                    look::row("shield", "Allow-list", match &vm.allow {
-                                        _ if bridged => "Does not work on a bridged network".to_owned(),
-                                        Some(rules) => format!("Only {} addresses can be reached", rules.len()),
-                                        None => "Every address on the internet can be reached".to_owned(),
-                                    }, &t).child(Button::new("allow-list").label("Edit").accessibility_label("Edit allow-list").small().on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            let name = this.machines[i].vm.name.clone();
-                                            this.open_allow_list(&name, cx);
-                                        }),
-                                    )),
-                                ]))
-                                .when(iso, |d| d.child(look::card("Software", &t, vec![
-                                    look::row("circle-check", "Guest agent", if m.status.agent.is_empty() { "Not found. After install shows how to add it".to_owned() } else { format!("The VM runs {}", m.status.agent) }, &t),
-                                    look::row("refresh-cw", "Updates and apps", "Handled by the system you installed", &t),
-                                ])))
-                                .when(!iso, |d| d.child(look::card("Software", &t, vec![
-                                    look::row("refresh-cw", "Updates", "Debian and all apps are updated together", &t).child(look::value(m.updated(), &t)),
-                                    look::tall("package", "Apps", "", &t, h_flex().gap_1().flex_wrap().when(vm.apps.is_empty(), |d| d.child(note("Only what comes with the system.".into(), &t))).children(apps)),
-                                ]))),
-                        ),
-                ),
+                None => {
+                    let edit = |what: &'static str, cx: &mut Context<Self>| {
+                        Button::new(what).label("Edit").accessibility_label(format!("Edit {what}")).small().on_click(cx.listener(|this, _, _, cx| {
+                            this.vm_tab = 2;
+                            cx.notify();
+                        }))
+                    };
+                    let line = |image: &str, name: &'static str, about: String, text: String, edit: Option<Button>| look::row(image, name, about, &t).child(look::value(text, &t)).child(look::slot(edit));
+                    let drives = m.saved.drives.iter().map(|d| line("hard-drive", "Hard drive", format!("Number {}", d.number), format!("Up to {}", sizes::amount(d.size)), None)).collect::<Vec<_>>();
+                    let machine = [
+                        line("monitor", "System", desktop_name, system_name, None),
+                        line("cpu", "Processors", String::new(), vm.cpus.to_string(), Some(edit("processors", cx))),
+                        line("memory-stick", "Memory", String::new(), sizes::amount(vm.memory), Some(edit("memory", cx))),
+                        line("hard-drive", "Disk", format!("Takes {} on this PC now", machines::size(m.files)), format!("Up to {}", sizes::amount(vm.disk)), Some(edit("disk", cx))),
+                    ].into_iter().chain(drives).chain([folder]).collect();
+                    let protection = vec![
+                        encryption,
+                        look::tall("key-round", "Lock", "", &t, passkeys).pt_1(),
+                        look::row("network", "Network", adapters, &t).child(look::slot(Some(edit("network", cx)))),
+                        look::row("shield", "Allow-list", match &vm.allow {
+                            _ if bridged => "Does not work on a bridged network".to_owned(),
+                            Some(rules) => format!("Only {} addresses can be reached", rules.len()),
+                            None => "Every address on the internet can be reached".to_owned(),
+                        }, &t).child(look::slot(Some(Button::new("allow-list").label("Edit").accessibility_label("Edit allow-list").small().on_click(cx.listener(move |this, _, _, cx| {
+                            let name = this.machines[i].vm.name.clone();
+                            this.open_allow_list(&name, cx);
+                        }))))),
+                    ];
+                    let copies = [
+                        (!master).then(|| look::tall("camera", "Snapshots", "Points to go back to || Points to go back to, taken while the VM is shut down", &t, snapshots)),
+                        Some(look::tall("archive", "Backups", "The whole VM in one compressed file", &t, backups)),
+                    ].into_iter().flatten().collect();
+                    let software = if iso {
+                        vec![
+                            look::row("circle-check", "Guest agent", if m.status.agent.is_empty() { "Not found. After install shows how to add it".to_owned() } else { format!("The VM runs {}", m.status.agent) }, &t),
+                            look::row("refresh-cw", "Updates and apps", "Handled by the system you installed", &t),
+                        ]
+                    } else {
+                        vec![
+                            look::row("refresh-cw", "Updates", "Debian and all apps are updated together", &t).child(look::value(m.updated(), &t)),
+                            look::tall("package", "Apps", "", &t, h_flex().gap_1().flex_wrap().when(vm.apps.is_empty(), |d| d.child(note("Only what comes with the system.".into(), &t))).children(apps)),
+                        ]
+                    };
+                    let left = std::iter::once(look::card("Machine", &t, machine)).chain(family).collect();
+                    d.child(screen)
+                        .children(strip)
+                        .child(look::pair(left, vec![look::card("Protection", &t, protection)]))
+                        .child(look::pair(vec![look::card("Kept copies", &t, copies)], vec![look::card("Software", &t, software)]))
+                }
             }),
             &t,
         )
@@ -1096,6 +1108,8 @@ impl Render for Microman {
         }
         self.slim = window.viewport_size().width < px(1200.);
         self.high = window.viewport_size().height.into();
+        let dock = self.settings.terminal_dock;
+        let mut terminals = if set_up { self.terminal_panel(cx) } else { None };
         let content = match self.page {
             _ if !set_up => self.setup_page(cx),
             Page::Vm(i) => self.vm_page(i, cx),
@@ -1136,7 +1150,9 @@ impl Render for Microman {
                 TitleBar::new().child(
                     h_flex()
                         .gap_3()
-                        .when(set_up, |d| {
+                        // Without occlude, Windows takes a click on a button
+                        // here as the start of moving the window.
+                        .when(set_up, |d| d.child(h_flex().occlude().gap_3().map(|d| {
                             let label = if narrow { "Unfold the left side" } else { "Fold the left side" };
                             d.child(Button::new("fold-side").icon(icon(if narrow { "panel-left-open" } else { "panel-left-close" })).ghost().small().accessibility_label(label).tooltip(label).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1145,8 +1161,7 @@ impl Render for Microman {
                                     cx.notify();
                                 }),
                             ))
-                        })
-                        .when(set_up, |d| d.child(self.terminal_button(cx)))
+                        })))
                         .child(brand::logo(18.))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(brand::NAME))
                         .when(!DEBUG_NOTE.is_empty(), |d| d.child(div().text_sm().text_color(muted).child(DEBUG_NOTE))),
@@ -1160,7 +1175,9 @@ impl Render for Microman {
                     .when(set_up, |d| d.child(self.sidebar(cx)))
                     .child(
                         // The page is a sheet on the window's frame.
-                        v_flex()
+                        div()
+                            .flex()
+                            .map(|d| if dock.beside() { d.flex_row() } else { d.flex_col() })
                             .flex_1()
                             .min_w_0()
                             .h_full()
@@ -1169,11 +1186,13 @@ impl Render for Microman {
                             .border_t_1()
                             .border_color(line)
                             .overflow_hidden()
-                            .child(div().flex_1().min_h_0().w_full().child(content))
-                            .when(set_up, |d| d.children(self.terminal_panel(cx))),
+                            .children(terminals.take_if(|_| dock.first()))
+                            .child(div().flex_1().min_h_0().min_w_0().map(|d| if dock.beside() { d.h_full() } else { d.w_full() }).child(content))
+                            .children(terminals),
                     )
                     .when(set_up, |d| d.children(self.files_panel(cx))),
             )
+            .when(set_up, |d| d.child(self.status_bar(cx)))
     }
 }
 
@@ -1290,7 +1309,7 @@ fn clock(time: i64) -> String {
 /// Lets the tests find what has no component of its own.
 fn seen(name: impl Into<SharedString>) -> Option<AnyElement> {
     let name = name.into();
-    cfg!(feature = "driver").then(|| div().absolute().inset_0().id("seen").role(Role::Button).aria_label(name).test_support().into_any_element())
+    cfg!(feature = "driver").then(|| div().absolute().inset_0().id(name.clone()).role(Role::Button).aria_label(name).test_support().into_any_element())
 }
 
 /// A choice in a set. The chosen one has a coloured border and tint.

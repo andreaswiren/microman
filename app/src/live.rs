@@ -18,6 +18,8 @@ pub struct Live {
     /// Said while there is no screen.
     waiting: &'static str,
     image: Option<Arc<RenderImage>>,
+    /// While it lasts, the image shows the VM's texture and not its own bytes.
+    offer: Option<gpui_renderer_d3d11::shared::Offer>,
     seen: u64,
     shape: Option<Shape>,
     shape_seen: u64,
@@ -146,6 +148,7 @@ impl Live {
             screen,
             waiting,
             image: None,
+            offer: None,
             seen: 0,
             shape: None,
             shape_seen: 0,
@@ -214,13 +217,39 @@ impl Live {
         Some(size(s.width.0 as f32, s.height.0 as f32))
     }
 
+    /// Tells how fast it is, for the tests.
+    #[cfg(feature = "driver")]
+    fn count(&mut self, route: &str, width: u32, height: u32, started: std::time::Instant) {
+        self.drawn.0 += 1;
+        self.drawn.1 += started.elapsed().as_secs_f32();
+        let time = self.drawn.2.elapsed().as_secs_f32();
+        if time > 2. {
+            let each = self.drawn.1 / self.drawn.0 as f32 * 1000.;
+            eprintln!("{route} {width}x{height}: {:.0} pictures/s, {each:.1} ms each", self.drawn.0 as f32 / time);
+            self.drawn = (0, 0., std::time::Instant::now());
+        }
+    }
+
     /// Brings the picture and the pointer up to date.
     pub fn refresh(&mut self, window: Option<&mut Window>, cx: &mut App) {
-        let Some(screen) = &self.screen else { return };
+        let Some(screen) = self.screen.clone() else { return };
         #[cfg(feature = "driver")]
         let started = std::time::Instant::now();
         let now = screen.changes();
-        if now != self.seen && !screen.has_picture() {
+        let shared = screen.shared();
+        if now != self.seen && let Some((picture, (width, height))) = &shared {
+            self.seen = now;
+            // The system gives such a large block of zeroes without touching
+            // it, and nobody reads it, so it costs nothing.
+            let blank = image::RgbaImage::from_raw(*width, *height, vec![0; *width as usize * *height as usize * 4]).unwrap();
+            let new = Arc::new(RenderImage::new(vec![image::Frame::new(blank)]));
+            self.offer = Some(gpui_renderer_d3d11::shared::offer(new.id, picture));
+            if let Some(old) = self.image.replace(new) {
+                cx.drop_image(old, window);
+            }
+            #[cfg(feature = "driver")]
+            self.count("card", *width, *height, started);
+        } else if now != self.seen && !screen.has_picture() {
             self.seen = now;
             if let Some(old) = self.image.take() {
                 cx.drop_image(old, window);
@@ -230,21 +259,13 @@ impl Live {
             && let Some(pixels) = image::RgbaImage::from_raw(p.width, p.height, p.pixels)
         {
             self.seen = now;
+            self.offer = None;
             let new = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
             if let Some(old) = self.image.replace(new) {
                 cx.drop_image(old, window);
             }
             #[cfg(feature = "driver")]
-            {
-                self.drawn.0 += 1;
-                self.drawn.1 += started.elapsed().as_secs_f32();
-                let time = self.drawn.2.elapsed().as_secs_f32();
-                if time > 2. {
-                    let each = self.drawn.1 / self.drawn.0 as f32 * 1000.;
-                    eprintln!("{} {}x{}: {:.0} pictures/s, {each:.1} ms each", screen.route(), p.width, p.height, self.drawn.0 as f32 / time);
-                    self.drawn = (0, 0., std::time::Instant::now());
-                }
-            }
+            self.count(screen.route(), p.width, p.height, started);
         }
         if let Some(pointer) = screen.pointer(self.shape_seen) {
             self.shape_seen = pointer.changes;

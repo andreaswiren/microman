@@ -26,7 +26,7 @@ The addresses are not fixed. Click the pencil on a source to change it, or **Add
 
 ## DVD and boot order
 
-The page **Hardware** of such a VM chooses the ISO file in its DVD drive and what it starts from first. You can take the DVD out while the VM runs.
+The page **Hardware** of such a VM chooses the ISO file in its DVD drive and what it starts from first. The eject button on the VM's page and in its title bar in **Workspace** takes the DVD out while the VM runs.
 
 ## Apps in a Windows VM
 
@@ -35,4 +35,5 @@ On **After install**, pick apps such as Godot, Unity Hub or Blender and click **
 - The VM needs the guest agent, and you must be signed in to Windows in it.
 - Without the agent, open Terminal in the VM and click **Type it in the VM**.
 - Windows 11 and Windows Server 2025 have winget. Windows Server 2022 does not.
+- **Gitea CLI** is not in winget. {app} runs its maker's own script for it.
 - Unity Hub installs the Unity Engine, after you sign in to Unity in it.

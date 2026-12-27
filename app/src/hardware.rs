@@ -72,6 +72,10 @@ impl Microman {
         let vm = i.map_or(&self.draft, |i| &self.machines[i].vm);
         let running = i.is_some_and(|i| self.machines[i].running);
         let locked = running || vm.master || i.is_some_and(|i| !self.machines[i].busy.is_empty());
+        // Disks can also change while it runs.
+        let fixed = vm.master || i.is_some_and(|i| !self.machines[i].busy.is_empty() || self.locked(&self.machines[i].vm.name));
+        // Ready-made systems take processors and memory while they run.
+        let still = fixed || running && vm.is_iso();
         let host = self.host;
 
         let step = |id: &'static str, image: &'static str, name: &'static str, off: bool, f: fn(&mut Vm)| {
@@ -98,11 +102,11 @@ impl Microman {
             h_flex().min_w_0().gap_1().flex_wrap().children(chips.collect::<Vec<_>>())
         };
 
-        // Fixed while the VM runs, so shown as text.
+        // What is fixed shows as text.
         let cpus = {
             let about = format!("This PC has {}. VMs share them, so together they may have more.", host.cpus);
             let usual = sizes(&[1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64], vm.cpus, host.cpus);
-            if locked { row("cpu", "Processors", about, &t).child(value(vm.cpus.to_string(), &t)) } else {
+            if still { row("cpu", "Processors", about, &t).child(value(vm.cpus.to_string(), &t)) } else {
                 tall("cpu", "Processors", about, &t,
                         h_flex()
                             .items_start()
@@ -118,11 +122,11 @@ impl Microman {
         let tight = others + wanted + (WINDOWS_GB << 10) > host.memory_gb << 10;
         let used = if others == 0 { "No other VM is running.".to_owned() } else { format!("Other running VMs use {}.", amount(others)) };
         let memory = row("memory-stick", "Memory", format!("This PC has {} GB. {used}", host.memory_gb), &t);
-        let memory = if locked { memory.child(value(amount(vm.memory), &t)) } else { memory.child(self.size_field(0, i, cx)) };
+        let memory = if still { memory.child(value(amount(vm.memory), &t)) } else { memory.child(self.size_field(0, i, cx)) };
         let about = "The most it may grow to. It takes only the space it uses, and can be made larger later, not smaller.";
         let disk = row("hard-drive", "Disk", about, &t);
-        let disk = if locked { disk.child(value(amount(vm.disk), &t)) } else { disk.child(self.size_field(1, i, cx)) };
-        let tight = (tight && !locked).then(|| div().pl_1().text_sm().text_color(t.warning).child("Too much memory together with the VMs running now."));
+        let disk = if fixed { disk.child(value(amount(vm.disk), &t)) } else { disk.child(self.size_field(1, i, cx)) };
+        let tight = (tight && !still).then(|| div().pl_1().text_sm().text_color(t.warning).child("Too much memory together with the VMs running now."));
 
         let adapters = vm.networks.iter().enumerate().map(|(a, on)| {
             let about = self.library.network(on).map(|n| n.about.clone()).unwrap_or_default();
@@ -208,8 +212,10 @@ impl Microman {
             .gap_6()
             .when(locked, |d| {
                 d.child(note(
-                    if running {
-                        "Shut down the VM to change this || Shut down the VM to change its processors, memory, disk or network adapters."
+                    if running && vm.is_iso() {
+                        "Shut down the VM to change its processors, memory or adapters || Disks can be made larger, and drives added or removed, while it runs."
+                    } else if running {
+                        "Shut down the VM to change its adapters || Processors, memory and disks change while it runs. Less memory counts from the next start."
                     } else if !vm.master {
                         "Wait until the work on this VM is done."
                     } else {
@@ -219,9 +225,10 @@ impl Microman {
                     &t,
                 ))
             })
-            .child(card("Processors, memory and disk", &t, vec![cpus, memory, disk]).children(tight).children(problem(vm, host).map(|p| div().pl_1().text_sm().text_color(t.danger).child(p))))
+            .child(card("Processors, memory and disk", &t, [cpus, memory, disk].into_iter().chain(i.map(|i| self.drive_rows(i, fixed, cx)).unwrap_or_default()).collect()).children(tight).children(problem(vm, host).map(|p| div().pl_1().text_sm().text_color(t.danger).child(p))))
             .when(vm.is_iso(), |d| d.child(self.dvd_card(i, locked, cx)))
             .child(self.security_card(i, locked, cx))
+            .children(i.filter(|i| !self.machines[*i].vm.master).map(|i| self.console_card(i, cx)))
             .child(
                 card("Network adapters", &t, adapters)
                     .when(mixed, |d| {

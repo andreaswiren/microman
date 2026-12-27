@@ -35,7 +35,7 @@ impl Show {
             &self.code.0[..],
             chrono::Local::now().format("%Y-%m-%d %H:%M"),
         );
-        let name = format!("{} recovery key.txt", self.vm);
+        let name = format!("{}_{}.txt", brand::NAME, chrono::Local::now().format("%Y-%m-%d_%H%M"));
         #[cfg(feature = "driver")]
         if let Some(to) = std::env::var_os("MICROMAN_TEST_RECOVERY") {
             std::fs::write(&to, &text).unwrap();
@@ -84,6 +84,7 @@ impl Render for Show {
                 h_flex()
                     .gap_2()
                     .justify_end()
+                    .child(Button::new("copy-recovery").label("Copy").icon(crate::icon("copy")).accessibility_label("Copy the recovery key").tooltip("For 30 seconds. VMs and the clipboard history do not get it").on_click(cx.listener(|this, _, window, cx| crate::credentials::copy_secret(&this.code.0, window, cx))))
                     .child(Button::new("save-recovery").label("Save to a file").on_click(cx.listener(|this, _, _, cx| this.save(cx))))
                     .child(Button::new("recovery-kept").label("I have kept it").primary().on_click(|_, window, cx| window.close_dialog(cx))),
             )

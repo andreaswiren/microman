@@ -9,6 +9,7 @@ udev
 kmod
 fdisk
 e2fsprogs
+lvm2
 initramfs-tools
 zstd
 grub-pc-bin
@@ -79,6 +80,7 @@ lxqt-themes
 lxqt-sudo
 lxqt-archiver
 openbox
+picom
 pcmanfm-qt
 qterminal
 qt6-svg-plugins

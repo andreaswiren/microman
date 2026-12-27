@@ -499,7 +499,7 @@ impl Form {
 }
 
 /// VMs and the clipboard history do not get it, and it is gone after a while.
-pub fn copy_secret(text: &str, window: &mut Window, cx: &mut Context<Microman>) {
+pub fn copy_secret<T: 'static>(text: &str, window: &mut Window, cx: &mut Context<T>) {
     let copied = crate::clipboard::Clipboard::new().and_then(|c| c.write_secret(text));
     match copied {
         Err(e) => window.push_notification(format!("It was not copied: {e:#}"), cx),

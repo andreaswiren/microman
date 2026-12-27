@@ -64,6 +64,33 @@ pub fn sources(own: &[Source]) -> Vec<Source> {
     all
 }
 
+/// Whose turn it is to download a file: two at once would be in each other's way.
+struct Turn(PathBuf);
+
+static LOADING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
+
+impl Turn {
+    fn wait(file: &Path, progress: &Progress) -> anyhow::Result<Self> {
+        loop {
+            anyhow::ensure!(!progress.stop.load(std::sync::atomic::Ordering::Relaxed), "stopped");
+            {
+                let mut all = LOADING.lock().unwrap();
+                if !all.iter().any(|f| f == file) {
+                    all.push(file.to_owned());
+                    return Ok(Turn(file.to_owned()));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        LOADING.lock().unwrap().retain(|f| *f != self.0);
+    }
+}
+
 /// Downloads the newest release. Looked up anew, so that it is the newest.
 pub fn fetch(source: &Source, folder: &Path, progress: &Progress, must_check: bool) -> anyhow::Result<(Found, PathBuf)> {
     let web = Web::new();
@@ -71,7 +98,11 @@ pub fn fetch(source: &Source, folder: &Path, progress: &Progress, must_check: bo
     anyhow::ensure!(!must_check || !found.sum.is_empty(), "{} has no checksum. Set one in Settings, ISO files", source.name);
     std::fs::create_dir_all(folder)?;
     let to = folder.join(&found.file);
-    web.download(&found, &to, progress)?;
+    let _turn = Turn::wait(&to, progress)?;
+    // Another one may have got it just now, and a VM may have it open.
+    if !release::is_here(&found, &to) {
+        web.download(&found, &to, progress)?;
+    }
     let file = if found.file.to_lowercase().ends_with(".zip") { release::unzip(&to)? } else { to };
     Ok((found, file))
 }

@@ -539,7 +539,8 @@ pub struct Service {
     socket: PathBuf,
     /// The program that may connect. 0: none any more.
     peer: Arc<(Mutex<Option<u32>>, Condvar)>,
-    disks: Arc<Mutex<Vec<Disk>>>,
+    /// Each under its number. Gone: it was taken out.
+    disks: Arc<Mutex<Vec<Option<(PathBuf, Disk)>>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -595,7 +596,7 @@ impl Service {
         let source = if is_encrypted(file)? {
             let disk = Disk::open(file, key.context("the VM is locked")?, writable)?;
             let mut disks = self.disks.lock().unwrap();
-            disks.push(disk);
+            disks.push(Some((file.to_owned(), disk)));
             let server = serde_json::json!({ "type": "unix", "path": json_path(&self.socket)? });
             serde_json::json!({ "driver": "nbd", "server": server, "export": (disks.len() - 1).to_string() })
         } else {
@@ -607,9 +608,19 @@ impl Service {
     /// The same for one encrypted file, as an option of `qemu-img`.
     fn target(&self, path: &Path, key: &Key) -> Result<String> {
         let mut disks = self.disks.lock().unwrap();
-        disks.push(Disk::open(path, key, true)?);
+        disks.push(Some((path.to_owned(), Disk::open(path, key, true)?)));
         let socket = json_path(&self.socket)?.replace(',', ",,");
         Ok(format!("driver=qcow2,file.driver=nbd,file.server.type=unix,file.server.path={socket},file.export={}", disks.len() - 1))
+    }
+
+    /// The engine does not use this file any more, so it can be deleted.
+    pub fn close(&self, file: &Path) {
+        let file = fs::canonicalize(file).unwrap_or(file.to_owned());
+        for disk in self.disks.lock().unwrap().iter_mut() {
+            if disk.as_ref().is_some_and(|(f, _)| *f == file) {
+                *disk = None;
+            }
+        }
     }
 
     /// Starts the program that may use the disks.
@@ -651,7 +662,7 @@ struct Request {
 }
 
 /// One connection, which chooses one disk.
-fn serve(mut stream: &UnixStream, disks: &Mutex<Vec<Disk>>) -> Result<()> {
+fn serve(mut stream: &UnixStream, disks: &Mutex<Vec<Option<(PathBuf, Disk)>>>) -> Result<()> {
     stream.write_all(b"NBDMAGICIHAVEOPT\0\x03")?;
     let mut four = [0; 4];
     stream.read_exact(&mut four)?;
@@ -671,7 +682,7 @@ fn serve(mut stream: &UnixStream, disks: &Mutex<Vec<Disk>>) -> Result<()> {
         };
         let find = |name: &[u8]| -> Option<Result<Disk>> {
             let number: usize = std::str::from_utf8(name).ok()?.parse().ok()?;
-            disks.lock().unwrap().get(number).map(Disk::copy)
+            disks.lock().unwrap().get(number)?.as_ref().map(|(_, d)| d.copy())
         };
         let flags = |d: &Disk| (FLAGS | if d.writable { 0 } else { READ_ONLY }).to_be_bytes();
         match option {

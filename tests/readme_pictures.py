@@ -14,7 +14,7 @@ vms = []
 try:
     for name in ("PAW contoso", "Development"):
         w.do('click label:"New VM" nth=0', "wait 700"), w.click("System")
-        w.do('click label:"Optional, such as PAW contoso"', f'type "{name}"', "wait 300"), w.click("Create VM", wait=2000)
+        w.do('click label:"Name of the new VM"', f'type "{name}"', "wait 300"), w.click("Create VM", wait=2000)
         until(lambda: os.path.exists(w.folder(name) + "/vm.json"))
         w.click("Start", wait=500)
         vms.append(w.inside(name).until("running", 150))

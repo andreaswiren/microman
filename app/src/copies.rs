@@ -100,17 +100,29 @@ impl Microman {
             let system = self.library.system(&self.draft.system).map_or("VM", |s| &s.name);
             return Ok(self.free_name(system));
         }
+        match self.name_problem(&name, "") {
+            Some(why) => Err(why),
+            None => Ok(name),
+        }
+    }
+
+    /// Why a VM cannot have this name. `own` is the one it has.
+    pub fn name_problem(&self, name: &str, own: &str) -> Option<&'static str> {
+        if name.is_empty() {
+            return Some("Type a name");
+        }
         // The name is also the name of its folder.
         if name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)) || name.ends_with('.') {
-            return Err("Leave out < > : \" / \\ | ? * and a dot at the end");
+            return Some("Leave out < > : \" / \\ | ? * and a dot at the end");
         }
         if name.chars().count() > 60 {
-            return Err("Use at most 60 characters");
+            return Some("Use at most 60 characters");
         }
-        if self.machines.iter().any(|m| m.vm.name.to_lowercase() == name.to_lowercase()) || name.eq_ignore_ascii_case(crate::credentials::STORE) {
-            return Err("Another VM has this name");
+        let mut names = self.machines.iter().map(|m| &m.vm.name).chain(self.to_make.iter().map(|vm| &vm.name)).filter(|n| *n != own);
+        if names.any(|n| n.to_lowercase() == name.to_lowercase()) || name.eq_ignore_ascii_case(crate::credentials::STORE) {
+            return Some("Another VM has this name");
         }
-        Ok(name)
+        None
     }
 
     pub fn create(&mut self, cx: &mut Context<Self>) {
@@ -146,23 +158,32 @@ impl Microman {
 
     // ---- parts of the New VM page
 
-    pub fn name_and_folder(&self, cx: &mut Context<Self>) -> Div {
+    /// Shown at every step, so that it is not mistaken for the login's name.
+    pub fn name_line(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme();
+        let empty = self.name.read(cx).value().trim().is_empty();
+        let (text, color) = match self.typed_name(cx) {
+            Err(why) => (why.to_owned(), t.danger),
+            Ok(name) if empty => (format!("Without one it is called {name}"), t.muted_foreground),
+            Ok(_) => (String::new(), t.muted_foreground),
+        };
+        h_flex()
+            .gap_3()
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("VM name"))
+            .child(Input::new(&self.name).aria_label("Name of the new VM").w(px(320.)))
+            .child(div().text_sm().text_color(color).child(text))
+    }
+
+    pub fn choose_folder(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let draft = &self.draft;
         let line = |name: &'static str| {
             h_flex().items_start().gap_3().child(div().w(px(70.)).pt_1().flex_none().text_color(t.muted_foreground).child(name))
         };
-        let wrong = self.typed_name(cx).err();
         let folder = self.folder_for(draft);
         let drive = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_uppercase());
         let apart = self.machine(&draft.clone_of).is_some_and(|m| drive(&self.place(&m.vm)) != drive(&folder));
-        section("Name and folder", &t)
-            .child(line("Name").child(
-                v_flex()
-                    .gap_1()
-                    .child(Input::new(&self.name).w(px(320.)))
-                    .children(wrong.map(|w| div().text_sm().text_color(t.danger).child(w))),
-            ))
+        section("Folder", &t)
             .child(
                 line("Folder")
                     .child(
@@ -254,12 +275,12 @@ impl Microman {
         // Lets a long path break after each folder.
         let path = self.place(&m.vm).display().to_string().replace('/', "\\").replace('\\', "\\\u{200b}");
         row("folder", "Folder", path, &t)
-            .child(Button::new("move").icon(icon("folder-input")).small().disabled(locked).accessibility_label("Move to another folder").tooltip(
+            .child(crate::look::slot(Some(Button::new("move").icon(icon("folder-input")).small().disabled(locked).accessibility_label("Move to another folder").tooltip(
                 if locked { "Shut down the VM first. A VM with clones cannot be moved" } else { "Move to another folder" },
             ).on_click(cx.listener(move |_, _, _, cx| {
                 let name = name.clone();
                 choose(false, cx, move |this, path, cx| this.move_to(&name, path, cx))
-            })))
+            })))))
     }
 }
 

@@ -105,6 +105,42 @@ impl Tab {
     }
 }
 
+/// The side of the page that the terminals fold in from.
+#[derive(Clone, Copy, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dock {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl Dock {
+    const ALL: [(Dock, &str, &str); 4] =
+        [(Dock::Bottom, "Bottom", "panel-bottom"), (Dock::Top, "Top", "panel-top"), (Dock::Left, "Left", "panel-left"), (Dock::Right, "Right", "panel-right")];
+
+    fn icon(self) -> &'static str {
+        Self::ALL.iter().find(|d| d.0 == self).map_or("panel-bottom", |d| d.2)
+    }
+
+    /// Beside the page, not above or below it.
+    pub fn beside(self) -> bool {
+        matches!(self, Dock::Left | Dock::Right)
+    }
+
+    /// Before the page in reading order.
+    pub fn first(self) -> bool {
+        matches!(self, Dock::Left | Dock::Top)
+    }
+
+    /// The new size, when the edge was dragged this far right or down.
+    fn dragged(self, size: f32, by: f32, room: f32) -> f32 {
+        let (least, page) = if self.beside() { (300., 420.) } else { (120., 260.) };
+        (if self.first() { size + by } else { size - by }).clamp(least, (room - page).max(least))
+    }
+}
+
 pub struct Terminals {
     tabs: Vec<Tab>,
     /// The id of the tab that shows in the panel.
@@ -112,7 +148,9 @@ pub struct Terminals {
     last_id: u64,
     open: bool,
     height: f32,
-    /// Where the mouse and the height were when dragging began.
+    /// The same when it is beside the page.
+    width: f32,
+    /// Where the mouse and the size were when dragging began.
     dragging: Option<(f32, f32)>,
     /// A VM that gets a terminal as soon as it runs.
     waiting: Option<String>,
@@ -122,9 +160,15 @@ pub struct Terminals {
     grab: Option<u64>,
 }
 
+impl Terminals {
+    fn size(&mut self, beside: bool) -> &mut f32 {
+        if beside { &mut self.width } else { &mut self.height }
+    }
+}
+
 impl Default for Terminals {
     fn default() -> Self {
-        Self { tabs: vec![], current: 0, last_id: 0, open: false, height: 280., dragging: None, waiting: None, expected: false, grab: None }
+        Self { tabs: vec![], current: 0, last_id: 0, open: false, height: 280., width: 520., dragging: None, waiting: None, expected: false, grab: None }
     }
 }
 
@@ -542,7 +586,7 @@ impl Microman {
     pub fn terminal_button(&self, cx: &mut Context<Self>) -> Button {
         let open = self.terminals.open;
         let label = if open { "Fold the terminals" } else { "Show the terminals" };
-        Button::new("fold-terminals").icon(icon(if open { "panel-bottom-close" } else { "panel-bottom-open" })).ghost().small().accessibility_label(label).tooltip(label).on_click(cx.listener(
+        Button::new("fold-terminals").icon(icon(&format!("{}-{}", self.settings.terminal_dock.icon(), if open { "close" } else { "open" }))).ghost().small().accessibility_label(label).tooltip(label).on_click(cx.listener(
             |this, _, _, cx| {
                 this.terminals.open = !this.terminals.open;
                 if this.terminals.open {
@@ -551,6 +595,23 @@ impl Microman {
                 cx.notify();
             },
         ))
+    }
+
+    /// Chooses the side that the terminals fold in from.
+    fn dock_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (app, now) = (cx.entity(), self.settings.terminal_dock);
+        Button::new("dock-terminals").icon(icon(now.icon())).ghost().small().accessibility_label("Dock the terminals").tooltip("Dock left, right, top or bottom").dropdown_menu(move |menu, _, _| {
+            Dock::ALL.iter().fold(menu, |menu, &(dock, name, image)| {
+                let app = app.clone();
+                menu.item(PopupMenuItem::new(name).icon(icon(image)).checked(dock == now).on_click(move |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        this.settings.terminal_dock = dock;
+                        this.save_settings(cx);
+                        cx.notify();
+                    })
+                }))
+            })
+        })
     }
 
     fn terminal_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -752,7 +813,7 @@ impl Microman {
         let body = match (&s.waiting, s.tabs.iter().find(|t| t.id == s.current && !t.away)) {
             (Some(name), _) => {
                 let what = self.machine(name).map_or("Getting Alpine".to_owned(), |m| if m.busy.is_empty() { m.state() } else { m.busy.clone() });
-                let about = if name == LINUX { "A tiny Alpine VM. It is made the first time." } else { "The terminal opens when it is ready." };
+                let about = if name == LINUX { "A tiny Alpine VM. It is set up the first time." } else { "The terminal opens when it is ready." };
                 v_flex().size_full().items_center().justify_center().gap_2().child(spinner::Spinner::new()).child(format!("{name}: {what}")).child(crate::note(about.into(), &t))
             }
             (None, None) => v_flex().size_full().items_center().justify_center().gap_3().child(crate::note("No terminal is open.".into(), &t)).child(
@@ -764,7 +825,7 @@ impl Microman {
             (None, Some(tab)) => div().size_full().child(self.tab_body(tab, &cx.entity(), cx)),
         };
         let shown = s.tabs.iter().find(|t| t.id == s.current && !t.away);
-        let tools = shown.map(|tab| {
+        let mut tools = shown.map(|tab| {
             let id = tab.id;
             self.tab_tools(tab, &cx.entity(), cx).child(
                 Button::new("detach-terminal").icon(icon("square-arrow-out-up-right")).ghost().small().accessibility_label("Move to own window").tooltip("Move to own window").on_click(cx.listener(move |this, _, _, cx| this.detach_tab(id, cx))),
@@ -772,14 +833,17 @@ impl Microman {
         });
         let app = cx.entity();
         let dragging = s.dragging;
+        let dock = self.settings.terminal_dock;
+        let beside = dock.beside();
         // Follows the mouse also when it leaves the narrow handle.
         let follow = canvas(|_, _, _| {}, move |_, (), window, _| {
-            let Some((from, height)) = dragging else { return };
+            let Some((from, size)) = dragging else { return };
             let done = app.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, _, window, cx| {
-                let most = f32::from(window.viewport_size().height) - 260.;
+                let (at, room) = if beside { (e.position.x, window.viewport_size().width) } else { (e.position.y, window.viewport_size().height) };
+                let size = dock.dragged(size, f32::from(at) - from, room.into());
                 app.update(cx, |this, cx| {
-                    this.terminals.height = (height + from - f32::from(e.position.y)).clamp(120., most.max(120.));
+                    *this.terminals.size(beside) = size;
                     cx.notify();
                 });
             });
@@ -792,35 +856,47 @@ impl Microman {
         })
         .absolute()
         .size_0();
+        let line = t.border;
+        let row = || h_flex().flex_none().h(px(38.)).px_2().gap_1().border_b_1().border_color(line);
+        let edge = div().id("terminal-size").absolute();
+        let edge = if beside { edge.top_0().h_full().w(px(7.)).cursor_col_resize() } else { edge.left_0().w_full().h(px(7.)).cursor_row_resize() };
+        let edge = match dock {
+            Dock::Bottom => edge.top(px(-3.)),
+            Dock::Top => edge.bottom(px(-3.)),
+            Dock::Left => edge.right(px(-3.)),
+            Dock::Right => edge.left(px(-3.)),
+        };
         Some(
             v_flex()
                 .flex_none()
-                .h(px(s.height))
-                .w_full()
+                .map(|d| if beside { d.w(px(s.width)).h_full() } else { d.h(px(s.height)).w_full() })
                 .relative()
                 .bg(t.background)
-                .border_t_1()
+                .map(|d| match dock {
+                    Dock::Bottom => d.border_t_1(),
+                    Dock::Top => d.border_b_1(),
+                    Dock::Left => d.border_r_1(),
+                    Dock::Right => d.border_l_1(),
+                })
                 .border_color(t.border)
                 .child(follow)
-                .child(div().id("terminal-height").absolute().top(px(-3.)).left_0().w_full().h(px(7.)).cursor_row_resize().on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                    this.terminals.dragging = Some((e.position.y.into(), this.terminals.height));
-                    cx.stop_propagation();
-                    cx.notify();
-                })))
                 .child(
-                    h_flex()
-                        .flex_none()
-                        .h(px(38.))
-                        .px_2()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(t.border)
+                    row()
                         .child(h_flex().id("terminal-tabs").min_w_0().gap_1().overflow_x_scroll().children(tabs))
                         .child(self.terminal_menu(cx))
+                        .child(Button::new("new-powershell").label("PowerShell").icon(icon("plus")).outline().small().accessibility_label("New PowerShell").tooltip("New PowerShell on this PC").on_click(cx.listener(|this, _, _, cx| this.open_terminal(Source::PowerShell, true, cx))))
                         .child(div().flex_1())
-                        .children(tools),
+                        .when(!beside, |d| d.children(tools.take()).child(self.dock_menu(cx))),
                 )
-                .child(div().flex_1().min_h_0().child(body)),
+                .when(beside, |d| d.child(row().justify_end().children(tools.take()).child(self.dock_menu(cx))))
+                .child(div().flex_1().min_h_0().child(body))
+                // Over the rest, so that the edge can be taken anywhere.
+                .child(edge.on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    let at = if beside { e.position.x } else { e.position.y };
+                    this.terminals.dragging = Some((at.into(), *this.terminals.size(beside)));
+                    cx.stop_propagation();
+                    cx.notify();
+                }))),
         )
     }
 }

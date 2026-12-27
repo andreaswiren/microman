@@ -261,7 +261,7 @@ class Request:
         write("/etc/systemd/system/getty@tty1.service.d/autologin.conf",
               f"[Service]\nExecStart=\nExecStart=-/sbin/agetty {'' if ask else f'--autologin {name} '}--noclear --noissue - $TERM\n")
         write("/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf",
-              f"[Service]\nExecStart=\nExecStart=-/sbin/agetty {'' if ask else f'--autologin {name} '}--keep-baud 115200 - dumb\n")
+              f"[Service]\nExecStart=\nExecStart=-/sbin/agetty {'' if ask else f'--autologin {name} '}--keep-baud 115200 - xterm-256color\n")
         if screen and installed("lightdm-gtk-greeter"):
             write("/usr/share/xsessions/compact.desktop", '[Desktop Entry]\nType=Application\nName=Desktop\nExec=sh -c "exec sh $HOME/.xinitrc"\n')
             write("/etc/lightdm/lightdm.conf.d/50-compact.conf", "[Seat:*]\nuser-session=compact\ngreeter-hide-users=false\nallow-guest=false\n")
@@ -513,7 +513,7 @@ def checked(d):
         raise Failed(f"{d['id']}: invalid leftover")
     rel = d.get("release")
     if rel:
-        if ("github" in rel) == ("manifest" in rel) or not GITHUB.match(rel.get("github", "a/b")) or not HTTPS.match(rel.get("manifest", "https://a/")):
+        if sum(k in rel for k in ("github", "gitea", "manifest")) != 1 or not GITHUB.match(rel.get("github", rel.get("gitea", "a/b"))) or not HTTPS.match(rel.get("manifest", "https://a/")):
             raise Failed(f"{d['id']}: invalid release")
         signer = rel.get("signer")
         if signer and not (HTTPS.match(signer["keyUrl"]) and FINGERPRINT.match(signer["fingerprint"])):
@@ -645,6 +645,14 @@ def fetch(url, most):
     return data
 
 
+def matching(rel, m):
+    """The one file of a release that is meant."""
+    found = [a for a in m["assets"] if re.fullmatch(rel["asset"], a["name"])]
+    if len(found) != 1:
+        raise Failed(f"release {m['tag_name']} has {len(found)} files matching {rel['asset']}")
+    return found[0]
+
+
 def newest(d):
     """Version, address and (algorithm, checksum) of the newest release."""
     rel = d["release"]
@@ -653,6 +661,18 @@ def newest(d):
         if not m["url"].startswith("https://"):
             raise Failed("the download address is not https")
         return m["version"], m["url"], ("sha512", m["sha512"].lower())
+    if "gitea" in rel:
+        m = json.loads(fetch(f"https://gitea.com/api/v1/repos/{rel['gitea']}/releases/latest", 8 << 20))
+        a = matching(rel, m)
+        start = f"https://gitea.com/{rel['gitea']}/releases/download/"
+        sums = [s["browser_download_url"] for s in m["assets"] if s["name"] == "checksums.txt"]
+        if len(sums) != 1 or not all(u.startswith(start) for u in (a["browser_download_url"], *sums)):
+            raise Failed("the release has no checksums, or an unexpected download address")
+        lines = [line.split() for line in fetch(sums[0], 1 << 20).decode().splitlines()]
+        digest = [f[0].lower() for f in lines if len(f) == 2 and f[1].lstrip("*") == a["name"]]
+        if len(digest) != 1 or not re.fullmatch(r"[0-9a-f]{64}", digest[0]):
+            raise Failed("the release has no SHA-256 checksum")
+        return m["tag_name"], a["browser_download_url"], ("sha256", digest[0])
     # The newest that is not marked as a pre-release.
     try:
         m = json.loads(fetch(f"https://api.github.com/repos/{rel['github']}/releases/latest", 8 << 20))
@@ -662,13 +682,11 @@ def newest(d):
             raise
         until = time.strftime("%H:%M", time.localtime(int(e.headers.get("X-RateLimit-Reset") or 0) + 59))
         raise Failed(f"GitHub answers no more questions from your internet address until {until}. Try again then")
-    found = [a for a in m["assets"] if re.fullmatch(rel["asset"], a["name"])]
-    if len(found) != 1:
-        raise Failed(f"release {m['tag_name']} has {len(found)} files matching {rel['asset']}")
-    kind, _, digest = (found[0].get("digest") or "").partition(":")
+    found = matching(rel, m)
+    kind, _, digest = (found.get("digest") or "").partition(":")
     if kind != "sha256":
         raise Failed("the release has no SHA-256 checksum")
-    url = found[0]["browser_download_url"]
+    url = found["browser_download_url"]
     if not url.startswith(f"https://github.com/{rel['github']}/releases/download/"):
         raise Failed(f"unexpected download address {url}")
     return m["tag_name"], url, ("sha256", digest)
@@ -991,7 +1009,12 @@ def grow_disk():
         if size - start - part >= 2048:  # 1 MiB unused
             subprocess.run(["sfdisk", "--no-reread", "--force", "-N", "1", "/dev/vda"], input=b", +\n", env=ENV, check=True)
             subprocess.run(["partx", "-u", "/dev/vda"], env=ENV, check=True)
-            subprocess.run(["resize2fs", "/dev/vda1"], env=ENV, check=True)
+            root = "/dev/vda1"
+            if os.path.exists("/dev/mapper/system-root"):  # newer images are on LVM
+                root = "/dev/mapper/system-root"
+                subprocess.run(["pvresize", "/dev/vda1"], env=ENV, check=True)
+                subprocess.run(["lvextend", "-l", "+100%FREE", root], env=ENV, check=True)
+            subprocess.run(["resize2fs", root], env=ENV, check=True)
     except (OSError, subprocess.CalledProcessError) as e:
         print("disk not grown:", e)
 

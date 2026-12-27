@@ -427,6 +427,23 @@ impl Microman {
         cx.notify();
     }
 
+    /// A VM has another name now.
+    pub fn rename_in_notes(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        self.save_note(cx);
+        let n = &mut self.notes;
+        let shelf = n.shelf.clone();
+        for note in n.all.values_mut().filter(|n| n.vm == old) {
+            let known = note.clone();
+            note.vm = new.to_owned();
+            if let Some(Err(e)) = shelf.as_ref().map(|s| s.save(note, Some(&known))) {
+                n.error = format!("A note still has the VM's old name: {e:#}");
+            }
+            if let Some(open) = n.open.as_mut().filter(|o| o.id == note.id) {
+                open.known = Some(note.clone());
+            }
+        }
+    }
+
     fn delete_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.notes.folders.remove(folder);
         self.save_folders();

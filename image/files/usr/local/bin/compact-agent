@@ -341,11 +341,81 @@ def follow_display():
             changed.set()
 
 
+def folders_left():
+    """Puts the start menu's folders on the left, once: LXQt has them on the
+    right. Whoever chose a side in the menu's settings keeps it."""
+    path, sets = os.path.expanduser("~/.config/lxqt/panel.conf"), "menu_file=/etc/xdg/menus/compact-applications.menu\n"
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        if "categoriesAtRight" in text or sets not in text:
+            return
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            f.write(text.replace(sets, sets + "categoriesAtRight=false\n", 1))
+        os.replace(path + ".new", path)
+    except OSError:
+        return
+    # The panel reads it when it starts. The session starts it again only when
+    # it did not end by itself, so it is not asked but killed.
+    subprocess.run(["pkill", "-KILL", "-x", "-u", str(os.getuid()), "lxqt-panel"], check=False)
+
+
+def window_frames():
+    """Gives windows the frames that belong to the theme, once: in place of
+    Onyx, which was the choice of older systems."""
+    path = os.path.expanduser("~/.config/openbox/rc.xml")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        if "<name>Onyx</name>" not in text or not os.path.exists("/usr/share/themes/microman/openbox-3/themerc"):
+            return
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            f.write(text.replace("<name>Onyx</name>", "<name>microman</name>", 1))
+        os.replace(path + ".new", path)
+        subprocess.run(["openbox", "--reconfigure"], check=False)
+    except OSError:
+        pass
+
+
+def round_corners():
+    """Starts picom, which draws round corners and shadows. Without the graphics
+    card it would make everything slower, so then the corners stay square. Its
+    other way of drawing needs OpenGL 3.3, which a VM does not have."""
+    if not shutil.which("picom"):
+        return
+    # Debian starts it too, with other settings. That one ends by itself here.
+    own = os.path.expanduser("~/.config/autostart/picom.desktop")
+    if not os.path.exists(own):
+        os.makedirs(os.path.dirname(own), exist_ok=True)
+        with open(own, "w", encoding="utf-8") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=picom\nExec=picom\nHidden=true\n")
+    # While the desktop starts, the graphics card is not always there yet, and
+    # picom ends when it comes too early.
+    for pause in (0, 2, 4, 8, 15):
+        time.sleep(pause)
+        if subprocess.run(["pgrep", "-x", "-u", str(os.getuid()), "picom"], stdout=subprocess.DEVNULL).returncode == 0:
+            continue
+        try:
+            info = subprocess.run(["glxinfo", "-B"], capture_output=True, text=True, timeout=20).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if "Accelerated: yes" not in info:
+            continue
+        picom = subprocess.Popen(["picom", "--backend", "xrender", "--config", "/etc/xdg/compact/picom.conf"], stdout=subprocess.DEVNULL, start_new_session=True)
+        try:
+            picom.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return
+
+
 def main():
     app = QGuiApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     threading.Thread(target=follow_display, daemon=True).start()
     prune_cache(keep=0)
+    folders_left()
+    window_frames()
+    threading.Thread(target=round_corners, daemon=True).start()
     port = Port(PORT)
     bridge = Bridge(port)  # noqa: F841 - keeps the threads' owner alive
     threading.Thread(target=port.write_json, args=(HELLO, {"version": 1}), daemon=True).start()

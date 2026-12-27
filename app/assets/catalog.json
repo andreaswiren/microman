@@ -6,6 +6,8 @@
   {"id":"vscode","winget":"Microsoft.VisualStudioCode","name":"Visual Studio Code","category":"Development","builtin":true,"description":"Editor from Microsoft","packages":["code"]},
   {"id":"claude-code","winget":"Anthropic.ClaudeCode","name":"Claude Code","category":"Development","builtin":true,"description":"Claude in the terminal, from Anthropic","packages":["claude-code"]},
   {"id":"gh","winget":"GitHub.cli","name":"GitHub CLI","category":"Development","builtin":true,"description":"GitHub from the terminal, from GitHub","packages":["gh"]},
+  {"id":"gitea-cli","script":"https://gitea.com/gitea/cli/raw/branch/main/scripts/install.ps1","name":"Gitea CLI","category":"Development","words":"gt tea git forge","description":"Gitea from the terminal, as gt, from Gitea","packages":["gitea-cli"],
+   "release":{"gitea":"gitea/cli","asset":"gitea-cli_[0-9.]+_amd64\\.deb"}},
 
   {"id":"forticlient","name":"FortiClient 8.0","category":"VPN and remote access","description":"Fortinet VPN client. Fortinet supports it on Ubuntu, not Debian.","conflicts":["forticlient-7-4"],"packages":["forticlient"],
    "repo":{"uri":"https://repo.fortinet.com/repo/forticlient/8.0/ubuntu/","suite":"stable","components":"non-free","keyUrl":"https://repo.fortinet.com/repo/forticlient/8.0/ubuntu/DEB-GPG-KEY","fingerprint":"264E114C6911D08D3BA6CE6C18AC26395E54716D"}},
@@ -14,6 +16,8 @@
   {"id":"openfortivpn","name":"openfortivpn","category":"VPN and remote access","description":"Open-source command-line client for Fortinet SSL VPN","packages":["openfortivpn"]},
   {"id":"openvpn","name":"OpenVPN","category":"VPN and remote access","description":"OpenVPN client","packages":["openvpn"]},
   {"id":"wireguard","winget":"WireGuard.WireGuard","name":"WireGuard","category":"VPN and remote access","description":"WireGuard tools","packages":["wireguard-tools"]},
+  {"id":"netbird","winget":"Netbird.Netbird","name":"NetBird","category":"VPN and remote access","words":"wireguard mesh zero trust","description":"Joins the VM to your NetBird network, with a window and the command netbird","note":"Machines in your NetBird network can then reach the VM, as its rules allow.","packages":["netbird","netbird-ui"],
+   "repo":{"uri":"https://pkgs.netbird.io/debian/","suite":"stable","components":"main","keyUrl":"https://pkgs.netbird.io/debian/public.key","fingerprint":"EFE37DF047DF7CCDF1FC54FA83F79AD029778355"}},
   {"id":"remmina","name":"Remmina","category":"VPN and remote access","description":"Remote Desktop (RDP), VNC and SSH client","packages":["remmina","remmina-plugin-rdp","remmina-plugin-vnc"]},
   {"id":"filezilla","name":"FileZilla","category":"VPN and remote access","description":"SFTP and FTP client","packages":["filezilla"]},
 
@@ -21,7 +25,7 @@
   {"id":"1password","winget":"AgileBits.1Password","name":"1Password","category":"Passwords","description":"Password manager from AgileBits","packages":["1password"],
    "repo":{"uri":"https://downloads.1password.com/linux/debian/amd64/","suite":"stable","components":"main","keyUrl":"https://downloads.1password.com/linux/keys/1password.asc","fingerprint":"3FEF9748469ADBE15DA7CA80AC2D62742012EA22"}},
 
-  {"id":"powershell","winget":"Microsoft.PowerShell","name":"PowerShell LTS","category":"Administration","description":"PowerShell 7 from Microsoft","packages":["powershell-lts"],
+  {"id":"powershell","winget":"Microsoft.PowerShell","name":"PowerShell","category":"Administration","words":"pwsh shell microsoft","description":"The latest PowerShell from Microsoft, as pwsh","packages":["powershell"],
    "repo":{"uri":"https://packages.microsoft.com/debian/13/prod/","suite":"trixie","components":"main","keyUrl":"https://packages.microsoft.com/keys/microsoft-2025.asc","fingerprint":"AA86F75E427A19DD33346403EE4D7792F748182B"}},
   {"id":"ansible","name":"Ansible","category":"Administration","description":"Automation over SSH","packages":["ansible"]},
   {"id":"wireshark","winget":"WiresharkFoundation.Wireshark","name":"Wireshark","category":"Administration","description":"Network protocol analyser","packages":["wireshark"]},
@@ -39,6 +43,8 @@
    "repo":{"uri":"https://persistent.oaistatic.com/codex-app-prod/linux/deb/","suite":"stable","components":"main","fingerprint":"3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4","key":"mQINBGpypFUBEACi1Vvzq9pIpA6lj7chbqELuxJtVuzUzxrasa6ZU0yF4yhq7jf83YkJRHwbezBKeQyzJ5lkX0EhXS8aXxUhMAm3PFpAlwcInfKzmV7atJwvaxIw6RmdGYe9fBWKjTN/SmPIjtyxrTznZY97+TfD1AeGZpLaJ8fsnhrC+HkiN2TACiTocgpehFiP0OWK7mWZeTWnY2scpIYXP1Ro7nQv4KacmY4JacTQ7m/HM0Qej/3olhuEv2CwlMVWw57/oHhmTllfLDQOogFQyIVqaaR98y/Eu6cAabSfcsqAAZ2A8vfHYD27z28JvLO2PZEJd5ThlnX4Zqv0eIpZdBj//8Sl/MSqTshFZ1NDsRoqwdqw284X5MpnOJ4k4Sc2Se8tJxt/nCeibH3dJ504Fb1X/mnOqhCAQ6pVJz4RB5HRlFPSkxVPyag1v1m/7T4vie+OR4eqFQNz6mudrOoMmeVIfyL5fbe4cOr4fk/FyvEE2xMgkFatPqXn7vM9og+zremPCfwRAFpBPyX74VowFY7llcdaj/w8K5T8PzM14Hb3E4ZKizMluKmTvTq9WE1/eSQJLLQqXD5VmtmdUaC/VyE/1ZlIxcA1LWqvEQ327UXREvX/nHsrkKrl956WjzkiHFUTsD1NJ0dMfs+csOt8Furb5jZj+HsMmCm9jLdfz5b/4WKLPbvxIwARAQABtBZDb2RleCBMaW51eCBSZXBvc2l0b3J5iQJOBBMBCgA4FiEEO/oOSui4zBai2bpoSjtKVmxGYOQFAmpypFUCGwMFCwkIBwIGFQoJCAsCBBYCAwECHgECF4AACgkQSjtKVmxGYOSuXA/+Pmz3sIDoUUZtwIeUmWzuIU7mW3cCcyG4VAHGHG+CLHtzqzKHK6dEaAt7QP3ivz1Zg1KJ+V6Il4UZATUWQKmYVyqGpDuD9RWpTepDzO5ZLbfaAgks86mVq2L+nwf6GbF12G2NY1ad5aAr57yLZ5hDAo6F3mhbFL2ilgnRBlF1S2vYn6Dei1txB7Il33HZAN/3cljwDhu+g2Cg9xuuexX8ZBMNIcjj10hJzgQ7YvO2SqhuzF0dF4B2rMm93Ga+WoSAaMtcsUTC3t/zjE4rAf2b0OCWtnyq/JXcazvI3PorgUuq4hOChLrrOrzaBay+RPIapAPw3mn6auegqQ8J4edJ2yVyeChKC6lofbxg7nLtVRFA/inHxs9u8vndyTF4cwfsl9lN8mMBpAYv0/1NQjY1T34WR2uFnYfiIRMuOUv8isGwjrutbBwg8kbuJFTq1MuPReGzpejpBdwqwEhVunnPColdkhscFyq0zGUt8Nf203c8R/HHD89N5fLCKuUrZsJ0u91G+wO72yPilxhsiCNnOyKJpKmiayS4KKoKXdjiQhk/TWVvAWVtzIbf+k5uKIdBAqv21wTrmxPm17GXPIiATrft9ZofRqPgBKBWHlZqfZ6cJ1qiE3iFSrg6CUkPF3ugeHbwrcbrFJ1o6OJPFCn5+H5zzlTRIZ/isRKAaOxe5po="}},
   {"id":"codex","winget":"OpenAI.Codex","name":"Codex CLI","category":"AI","description":"Codex in the terminal, from OpenAI","packages":[],
    "release":{"github":"openai/codex","asset":"codex-x86_64-unknown-linux-musl\\.tar\\.gz"},"archive":{"codex-x86_64-unknown-linux-musl":"codex"}},
+  {"id":"copilot-cli","winget":"GitHub.Copilot","name":"GitHub Copilot CLI","category":"AI","description":"Copilot in the terminal, as copilot, from GitHub","note":"Fetches about 190 MB. Needs a GitHub Copilot subscription.","packages":[],
+   "release":{"github":"github/copilot-cli","asset":"copilot-linux-x64\\.tar\\.gz"},"archive":{"copilot":"copilot"}},
   {"id":"antigravity","winget":"Google.Antigravity","name":"Google Antigravity","category":"AI","description":"Development with agents, from Google","packages":["antigravity-app"],
    "repo":{"uri":"https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/","suite":"antigravity-app-debian","components":"main","keyUrl":"https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg","fingerprint":"35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"}},
   {"id":"antigravity-cli","name":"Antigravity CLI","category":"AI","description":"Antigravity in the terminal, as agy","packages":[],
@@ -46,7 +52,7 @@
 
   {"id":"solidcraft","name":"SolidCraft","category":"Design","description":"CAD, from Tangency Labs","packages":["solidcraft"],"3d":true,
    "release":{"github":"tangency-labs/solidcraft","asset":"solidcraft-linux-x86_64\\.deb"}},
-  {"id":"blender","winget":"BlenderFoundation.Blender","name":"Blender","category":"Design","description":"3D modelling, animation and rendering, from Debian","packages":["blender"],"3d":true},
+  {"id":"blender","winget":"BlenderFoundation.Blender","name":"Blender","category":"Design","description":"3D modelling, animation and rendering","packages":["blender"],"3d":true},
   {"id":"sculta","name":"Sculta","category":"Design","description":"3D modelling for AI agents, a small command and MCP server","packages":["sculta"],
    "release":{"github":"wrong-nebula/sculta","asset":"sculta_[0-9.]+_amd64\\.deb"}},
   {"id":"bambu-studio","winget":"Bambulab.Bambustudio","name":"Bambu Studio","category":"Design","description":"Prepares models for Bambu Lab's 3D printers","packages":[],"appimage":"bambu-studio","3d":true,"env":{"SSL_CERT_FILE":"/etc/ssl/certs/ca-certificates.crt","WEBKIT_DISABLE_DMABUF_RENDERER":"1"},
@@ -67,5 +73,6 @@
    "release":{"github":"storytold/craft-launcher","asset":"artcraft-launcher-[0-9.]+-linux-x86_64\\.deb","signer":{"keyUrl":"https://github.com/storytold/craft-launcher/releases/latest/download/release-signing-key.asc","fingerprint":"2B76741B414AAD6CD33E631213A005C0B9D7C3ED"}}},
   {"id":"flectar","name":"Flectar Mail","category":"Office","description":"Email, still a beta","packages":["flectar-mail"],
    "release":{"github":"flectar/mail","asset":"flectar-mail_.*_amd64\\.deb"}},
-  {"id":"thunderbird","winget":"Mozilla.Thunderbird","name":"Thunderbird","category":"Office","description":"Email and calendar","packages":["thunderbird"]}
+  {"id":"thunderbird","winget":"Mozilla.Thunderbird","name":"Thunderbird","category":"Office","description":"Email and calendar","packages":["thunderbird"]},
+  {"id":"picom","name":"Round corners","category":"Desktop","words":"picom compositor shadow theme look","description":"Round corners and shadows for windows and menus, from the next start of the VM","packages":["picom"]}
 ]

@@ -21,16 +21,16 @@ fn coded(script: &str) -> String {
     BASE64_STANDARD.encode(quiet.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
 }
 
-/// Opens winget in a window of who is signed in. Services have no winget, and
+/// Installs apps in a window of who is signed in. Services have no winget, and
 /// this way the user sees its questions about terms and answers them.
-fn winget(ids: &[&str]) -> Result<String> {
-    ensure!(!ids.is_empty() && ids.iter().all(|id| !id.is_empty() && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c))), "these are not names of apps");
-    let command = crate::guide::winget(ids);
+fn install(apps: &[&str]) -> Result<String> {
+    let command = crate::guide::windows_command(apps).context("these are not names of apps for Windows")?;
+    ensure!(command.chars().all(|c| c.is_ascii_alphanumeric() || " .-_+:/|;".contains(c)), "these are not names of apps");
     Ok(format!(r#"$ErrorActionPreference='Stop'
 try {{
   $user=(Get-CimInstance Win32_ComputerSystem).UserName
   if (!$user) {{ throw 'Sign in to Windows in the VM first' }}
-  $do=New-ScheduledTaskAction -Execute cmd.exe -Argument '/k {command}'
+  $do=New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoExit -Command "{command}"'
   $who=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
   $how=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName InstallApps -Action $do -Principal $who -Settings $how -Force | Out-Null
@@ -115,8 +115,8 @@ impl Agent {
     }
 
     /// Lets Windows install apps, where its user can see it.
-    pub fn install(&self, ids: &[&str]) -> Result<()> {
-        let (said, code) = self.run(true, &winget(ids)?, Duration::from_secs(60))?;
+    pub fn install(&self, apps: &[&str]) -> Result<()> {
+        let (said, code) = self.run(true, &install(apps)?, Duration::from_secs(60))?;
         ensure!(code == 0, "Not installed: {}", match said.trim() { _ if code == 124 => "Windows did not answer in time", "" => "Windows gave no reason", text => text });
         Ok(())
     }
@@ -132,11 +132,11 @@ mod tests {
     #[test]
     fn only_names_reach_windows() {
         for bad in ["a b", "a'b", "a&b", "a;b", "--all", "", "a%b", "a\nb"] {
-            assert!(super::winget(&[bad]).is_err(), "{bad}");
+            assert!(super::install(&[bad]).is_err(), "{bad}");
         }
-        assert!(super::winget(&[]).is_err());
-        let script = super::winget(&["GodotEngine.GodotEngine", "Unity.UnityHub"]).unwrap();
-        assert!(script.contains("-Argument '/k winget install --exact GodotEngine.GodotEngine Unity.UnityHub'"));
+        assert!(super::install(&[]).is_err());
+        let script = super::install(&["godot", "gitea-cli"]).unwrap();
+        assert!(script.contains("-Argument '-NoExit -Command \"winget install --exact GodotEngine.GodotEngine; irm https://gitea.com/gitea/cli/raw/branch/main/scripts/install.ps1 | iex\"'"));
         if let Ok(file) = std::env::var("MICROMAN_SCRIPT") {
             std::fs::write(file, script).unwrap();
         }

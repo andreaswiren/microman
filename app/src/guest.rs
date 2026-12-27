@@ -139,23 +139,36 @@ impl Guest {
     /// Brings our own files in the VM up to date with this program.
     pub fn refresh(&self, system: &str) -> Result<bool> {
         let alpine = system == crate::builder::ALPINE;
-        let mut script = String::new();
+        let mut scripts = vec![String::new()];
         let files = if alpine { &ALPINE_FILES[..] } else { &FILES[..] };
         for (path, mode, text) in files {
             let text = text.replace("\r\n", "\n");
             let sum = format!("{:x}", Sha256::digest(&text));
             let data = base64::prelude::BASE64_STANDARD.encode(&text);
-            script += &format!("echo '{sum}  {path}' | sha256sum -c --status 2>/dev/null || {{ mkdir -p \"$(dirname {path})\"; echo {data} | base64 -d > {path}.new && chmod {mode} {path}.new && mv {path}.new {path} && echo new {path}; }}\n");
+            let one = format!("echo '{sum}  {path}' | sha256sum -c --status 2>/dev/null || {{ mkdir -p \"$(dirname {path})\"; echo {data} | base64 -d > {path}.new && chmod {mode} {path}.new && mv {path}.new {path} && echo new {path}; }}\n");
+            // Linux takes at most 128 KB as one argument of a program.
+            if scripts.last().is_some_and(|s| s.len() + one.len() > MOST) {
+                scripts.push(String::new());
+            }
+            *scripts.last_mut().unwrap() += &one;
         }
-        let (text, code) = self.run(true, &script)?;
-        if code != 0 {
-            bail!("{text}");
+        let mut text = String::new();
+        for script in scripts {
+            let (said, code) = self.run(true, &script)?;
+            if code != 0 {
+                bail!("{said}");
+            }
+            text += &said;
         }
         if text.contains("sysctl.d") {
             self.run(true, "sysctl -q -p /etc/sysctl.d/60-ping.conf")?;
         }
         if text.contains(".desktop") {
             self.run(true, "update-desktop-database -q /usr/local/share/applications")?;
+        }
+        if text.contains("compact-look") {
+            // The panel reads the theme when it starts, and the session starts it again.
+            self.run(true, "/usr/local/sbin/compact-look && pkill -KILL -x -u 1000 lxqt-panel; true")?;
         }
         if text.contains("compact-agent") {
             // It is started with the desktop. This one follows the newer file.
@@ -175,6 +188,8 @@ impl Guest {
     }
 }
 
+const MOST: usize = 100_000;
+
 /// The same for Alpine, which has no desktop.
 const ALPINE_FILES: [(&str, &str, &str); 3] = [
     ("/usr/local/bin/compact-files", "755", include_str!("../../image/files/usr/local/bin/compact-files")),
@@ -183,12 +198,15 @@ const ALPINE_FILES: [(&str, &str, &str); 3] = [
 ];
 
 /// Our own programs in the VM.
-const FILES: [(&str, &str, &str); 15] = [
+const FILES: [(&str, &str, &str); 18] = [
+    ("/etc/systemd/system.conf.d/compact.conf", "644", include_str!("../../image/files/etc/systemd/system.conf.d/compact.conf")),
     ("/etc/needrestart/conf.d/compact.conf", "644", include_str!("../../image/files/etc/needrestart/conf.d/compact.conf")),
     ("/etc/sysctl.d/60-ping.conf", "644", include_str!("../../image/files/etc/sysctl.d/60-ping.conf")),
     ("/usr/local/bin/compact-agent", "755", include_str!("../../image/files/usr/local/bin/compact-agent")),
     ("/usr/local/bin/compact-files", "755", include_str!("../../image/files/usr/local/bin/compact-files")),
     ("/usr/local/sbin/compact-control", "755", include_str!("../../image/files/usr/local/sbin/compact-control")),
+    ("/usr/local/sbin/compact-look", "755", include_str!("../../image/files/usr/local/sbin/compact-look")),
+    ("/etc/xdg/compact/picom.conf", "644", include_str!("../../image/files/etc/xdg/compact/picom.conf")),
     ("/usr/local/bin/lxqt-config-monitor", "755", include_str!("../../image/files/usr/local/bin/lxqt-config-monitor")),
     ("/usr/local/bin/3d", "755", include_str!("../../image/files/usr/local/bin/3d")),
     ("/usr/local/bin/windows-app", "755", include_str!("../../image/files/usr/local/bin/windows-app")),
@@ -200,3 +218,15 @@ const FILES: [(&str, &str, &str); 15] = [
     ("/etc/xdg/mimeapps.list", "644", include_str!("../../image/files/etc/xdg/mimeapps.list")),
     ("/etc/X11/xinit/xinitrc.d/50-microman", "755", include_str!("../../image/files/etc/X11/xinit/xinitrc.d/50-microman")),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{ALPINE_FILES, FILES, MOST};
+
+    #[test]
+    fn each_file_fits_in_one_command() {
+        for (path, _, text) in FILES.iter().chain(&ALPINE_FILES) {
+            assert!(text.len() * 4 / 3 + 1000 < MOST, "{path} is too large to send at once");
+        }
+    }
+}

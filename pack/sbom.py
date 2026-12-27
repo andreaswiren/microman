@@ -61,7 +61,7 @@ def crates():
         p = by[i]
         yield {
             "name": p["name"], "version": p["version"], "licence": (p["license"] or "").replace(" / ", " OR ").replace("/", " OR "),
-            "home": p["repository"] or p["homepage"] or "", "inside": i in inside, "own": p["source"] is None, "sha256": sums.get((p["name"], p["version"])),
+            "home": p["repository"] or p["homepage"] or "", "inside": i in inside, "own": p["source"] is None and "vendor" not in Path(p["manifest_path"]).relative_to(ROOT).parts, "sha256": sums.get((p["name"], p["version"])),
             "folder": Path(p["manifest_path"]).parent, "needs": sorted(ref(by[d]["name"], by[d]["version"]) for d in needs(i, True)),
         }
 

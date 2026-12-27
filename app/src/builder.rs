@@ -5,10 +5,10 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 
@@ -30,15 +30,40 @@ pub struct Kind {
     pub server: &'static str,
     tools: &'static str,
     memory: u64,
+    /// How many seconds its steps took on the maker's PC.
+    usual: &'static [f32],
 }
 
 pub const ALPINE: &str = "alpine";
 pub const DEBIAN: &str = "debian-13";
 
 pub const KINDS: [Kind; 2] = [
-    Kind { id: DEBIAN, name: "Debian 13 with LXQt", icon: "monitor", gb: store::IMAGE_GB, room: 16, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096 },
-    Kind { id: ALPINE, name: "Alpine Linux for terminals", icon: "terminal", gb: 16, room: 2, server: "https://dl-cdn.alpinelinux.org/alpine", tools: "grub grub-bios", memory: 1024 },
+    Kind { id: DEBIAN, name: "Debian 13 with LXQt", icon: "monitor", gb: store::IMAGE_GB, room: 16, server: "https://deb.debian.org/debian", tools: "debootstrap debian-archive-keyring wget", memory: 4096, usual: &[10.7, 4.2, 180., 0.6, 1.2, 263., 0.1, 2.1, 5.7, 40., 3.6, 7.2, 0.3, 2.4, 15.] },
+    Kind { id: ALPINE, name: "Alpine Linux for terminals", icon: "terminal", gb: 16, room: 2, server: "https://dl-cdn.alpinelinux.org/alpine", tools: "grub grub-bios", memory: 1024, usual: &[8.9, 2.1, 0.6, 10.6, 1.2, 0.6, 0.6] },
 ];
+
+/// Each step of a script says "== " and its name.
+fn told(script: &str) -> usize {
+    script.lines().filter(|l| l.trim_start().starts_with("echo \"== ")).count()
+}
+
+impl Kind {
+    /// The steps of its scripts, starting the VM, and compressing.
+    fn steps(&self) -> usize {
+        let own = if self.id == ALPINE { include_str!("../../image/alpine/build.sh") } else { include_str!("../../image/debian/build.sh") };
+        told(include_str!("../../image/live/etc/local.d/microman.start")) + told(own) + 2
+    }
+}
+
+/// Where it is made.
+fn place(images: &Path, id: &str) -> PathBuf {
+    images.join(format!("making-{id}"))
+}
+
+/// What the VM that makes it says.
+pub fn console(images: &Path, id: &str) -> PathBuf {
+    place(images, id).join("logs").join("console.log")
+}
 
 pub fn kind(id: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)
@@ -53,18 +78,80 @@ pub fn check_server(address: &str) -> Result<()> {
 }
 
 /// How far it is.
-#[derive(Default)]
 pub struct Build {
     pub step: Mutex<String>,
+    /// Which of its steps that is. 0: they have not begun.
+    pub number: AtomicUsize,
+    /// How many seconds each of them usually takes.
+    usual: Vec<f32>,
+    /// When each one began, in seconds after `began`.
+    begun: Mutex<Vec<f32>>,
+    pub began: Instant,
     /// Of the ISO file.
     pub download: Progress,
     pub stop: AtomicBool,
 }
 
 impl Build {
+    pub fn new(kind: &Kind, images: &Path) -> Self {
+        // As long as the last time on this PC, or else as on the maker's.
+        let last = times(images).remove(kind.id).filter(|t| t.len() == kind.steps());
+        let usual = last.unwrap_or_else(|| (0..kind.steps()).map(|n| kind.usual.get(n).copied().unwrap_or(5.)).collect());
+        Build { step: Mutex::default(), number: AtomicUsize::new(0), usual, begun: Mutex::default(), began: Instant::now(), download: Progress::default(), stop: AtomicBool::new(false) }
+    }
+
+    pub fn steps(&self) -> usize {
+        self.usual.len()
+    }
+
+    /// The first step is 1.
+    fn reached(&self, number: usize) {
+        let mut begun = self.begun.lock().unwrap();
+        // Two can pass between two looks.
+        while begun.len() < number.min(self.steps()) {
+            begun.push(self.began.elapsed().as_secs_f32());
+        }
+        self.number.store(number.min(self.steps()), Relaxed);
+    }
+
+    /// How much is done, from 0 to 1, and how many seconds are left.
+    pub fn progress(&self) -> (f32, f32) {
+        far(&self.usual, &self.begun.lock().unwrap(), self.began.elapsed().as_secs_f32())
+    }
+
+    /// Kept for the next time.
+    fn keep_times(&self, images: &Path, id: &str) -> Result<()> {
+        let mut begun = self.begun.lock().unwrap().clone();
+        begun.push(self.began.elapsed().as_secs_f32());
+        let mut all = times(images);
+        all.insert(id.to_owned(), begun.windows(2).map(|w| w[1] - w[0]).collect());
+        Ok(fs::write(images.join(TIMES), serde_json::to_vec_pretty(&all)?)?)
+    }
+
     pub fn say(&self, step: &str) {
         *self.step.lock().unwrap() = step.to_owned();
     }
+}
+
+const TIMES: &str = "making-times.json";
+
+fn times(images: &Path) -> std::collections::BTreeMap<String, Vec<f32>> {
+    fs::read(images.join(TIMES)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// From how long each step usually takes, and when those so far began.
+fn far(usual: &[f32], begun: &[f32], now: f32) -> (f32, f32) {
+    let all: f32 = usual.iter().sum();
+    let Some(done) = begun.len().checked_sub(1).filter(|_| all > 0.) else { return (0., all) };
+    let before: f32 = usual[..done].iter().sum();
+    // A step that takes longer than usual comes ever closer to its end.
+    let (usually, takes) = (usual[done].max(0.1), now - begun[done]);
+    let part = if takes < usually * 0.8 { takes / usually } else { 1. - 0.2 * (-(takes / usually - 0.8) / 0.4).exp() };
+    // This PC or its internet may be faster or slower today.
+    let (spent, meant) = (now - begun[0], before + usually * part);
+    let pace = ((spent + 20.) / (meant + 20.)).clamp(0.2, 10.);
+    let left = usually * (1. - part) + usual[done + 1..].iter().sum::<f32>();
+    ((meant / all).clamp(0., 0.99), left * pace)
 }
 
 /// What the start script and the build scripts are for Alpine's installer (build.rs).
@@ -73,7 +160,7 @@ const OVERLAY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/overlay.tar.gz"
 /// `servers`: of Alpine and of Debian.
 pub fn make(kind: &Kind, images: &Path, iso: &Path, servers: [&str; 2], build: &Build) -> Result<()> {
     servers.iter().try_for_each(|s| check_server(s))?;
-    let place = images.join(format!("making-{}", kind.id));
+    let place = place(images, kind.id);
     let system = System::installed(images).context("the VM engine is not installed")?;
     let free = crate::folder::check(images, false).free_gb.unwrap_or(u64::MAX);
     ensure!(free >= kind.room, "making it needs {} GB of free space in {}", kind.room, images.display());
@@ -96,7 +183,8 @@ pub fn make(kind: &Kind, images: &Path, iso: &Path, servers: [&str; 2], build: &
 }
 
 fn run(kind: &Kind, images: &Path, place: &Path, system: &System, iso: &Path, servers: [&str; 2], build: &Build) -> Result<()> {
-    build.say("Starting");
+    build.say("Starting the VM that makes it");
+    build.reached(1);
     fs::create_dir_all(place.join("job"))?;
     let vm = Vm {
         name: format!("Making {}", kind.name),
@@ -125,7 +213,7 @@ fn run(kind: &Kind, images: &Path, place: &Path, system: &System, iso: &Path, se
 
     let stream = crate::machines::launch(place, Start { key: None, images: images.to_owned() })?;
     let over = AtomicBool::new(false);
-    let console = place.join("logs").join("console.log");
+    let console = console(images, kind.id);
     let steps = || {
         let text = fs::read(&console).unwrap_or_default();
         String::from_utf8_lossy(&text).lines().filter_map(|l| Some(l.strip_prefix("== ")?.trim().to_owned())).collect::<Vec<_>>()
@@ -138,8 +226,10 @@ fn run(kind: &Kind, images: &Path, place: &Path, system: &System, iso: &Path, se
                     asked = true;
                     let _ = (&stream).write_all(b"{\"op\":\"kill\"}\n");
                 }
-                if let Some(step) = steps().last().filter(|s| *s != "done" && *s != "failed") {
+                let steps: Vec<_> = steps().into_iter().filter(|s| s != "done" && s != "failed").collect();
+                if let Some(step) = steps.last() {
                     build.say(step);
+                    build.reached(steps.len() + 1);
                 }
                 std::thread::sleep(Duration::from_millis(300));
             }
@@ -167,6 +257,7 @@ fn run(kind: &Kind, images: &Path, place: &Path, system: &System, iso: &Path, se
     }
 
     build.say("Compressing");
+    build.reached(build.steps());
     let made = chrono::Utc::now();
     let file = format!("{}-{}.qcow2", kind.id, made.format("%Y%m%d%H%M%S"));
     let part = place.join("new.qcow2");
@@ -177,6 +268,7 @@ fn run(kind: &Kind, images: &Path, place: &Path, system: &System, iso: &Path, se
     crate::clone::protect(&part, true)?;
     fs::rename(&part, images.join(&file))?;
     drop(_held);
+    let _ = build.keep_times(images, kind.id);
     store::keep_image(images, kind.id, Image { file, made: made.format("%Y-%m-%d").to_string(), from: iso.file_name().unwrap_or_default().to_string_lossy().into_owned() })
 }
 
@@ -192,6 +284,27 @@ mod tests {
         for bad in ["http://deb.debian.org/debian", "https://", "https:///x", "https://a/$(id)", "https://a/'; id; '", "https://a/b c", "https://a/\nX=1"] {
             assert!(check_server(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_steps_are_counted() {
+        let steps = KINDS.map(|k| k.steps());
+        assert!(steps[0] > 10 && steps[1] > 4, "{steps:?}");
+    }
+
+    #[test]
+    fn time_left() {
+        let usual = [10., 60., 30.];
+        assert_eq!(far(&usual, &[], 5.), (0., 100.));
+        let (share, left) = far(&usual, &[0., 10.], 40.);
+        assert!((share - 0.4).abs() < 0.01 && (left - 60.).abs() < 1., "{share} {left}");
+        // Twice as slow as usual: more is left, and it never says that it is done.
+        let slow = far(&usual, &[0., 20.], 80.);
+        assert!(slow.0 < 0.7 && slow.1 > 40., "{slow:?}");
+        assert!(far(&usual, &[0., 10., 70.], 5000.).0 <= 0.99);
+        // It never goes back within a step.
+        let all: Vec<_> = (10..400).map(|s| far(&usual, &[0., 10.], s as f32).0).collect();
+        assert!(all.windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]

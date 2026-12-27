@@ -256,8 +256,19 @@ software, so do not use it as a PAW.
 ## Hardware and performance
 
 Each VM has a **Hardware** tab: processors, memory, disk and up to 8 network
-adapters. They can only change while the VM is shut down. Adding hardware to a running VM is not planned
-for the first version.
+adapters. Network adapters only change while the VM is shut down. The rest while it runs:
+
+| What | How | Where |
+|---|---|---|
+| More processors | `device_add` of the engine's own processor type; the engine tells Windows the most there may be (`qemu-11.2.0.patch`) | Ready-made systems |
+| Fewer processors | Linux stops using them. They are gone at the next start | Ready-made systems |
+| More memory | `pc-dimm` modules, up to 32 times, in steps of 128 MB | Ready-made systems |
+| Less memory | At the next start | All |
+| A larger disk | `block_resize`, then the partition, the LVM volume and the file system in the VM | All; the inside in ready-made systems |
+| Drives added and removed | Eight empty PCI Express slots at the end of the bus | All with fast virtual hardware |
+
+Debian has its system on LVM (`system-root`), so it can later grow over several drives.
+Alpine, and Debian systems made before, have an ordinary partition, which grows the same way.
 
 The **Performance** tab shows the last minute, 10 minutes or hour.
 

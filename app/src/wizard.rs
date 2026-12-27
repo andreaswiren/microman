@@ -120,8 +120,9 @@ impl Microman {
             v_flex()
                 .gap_6()
                 .children(engine)
+                .child(self.name_line(cx))
                 .child(self.start_from(cx))
-                .child(self.name_and_folder(cx))
+                .child(self.choose_folder(cx))
                 .child(self.hardware(None, cx))
                 .child(self.login_cards(None, cx))
                 .when(!self.draft.is_iso(), |d| d.child(self.new_apps(cx)))
@@ -137,7 +138,7 @@ impl Microman {
             let bar = tabs(&t).children(bar.collect::<Vec<_>>());
             let here = match steps[at] {
                 0 => self.start_from(cx),
-                1 => v_flex().gap_6().child(self.system_step(cx)).child(self.name_and_folder(cx)),
+                1 => v_flex().gap_6().child(self.system_step(cx)).child(self.choose_folder(cx)),
                 2 => self.hardware(None, cx),
                 3 => self.login_cards(None, cx),
                 4 => self.new_apps(cx),
@@ -154,7 +155,7 @@ impl Microman {
                 .when(at > 0, |d| d.child(turn("Back", steps[at - 1]).icon(icon("chevron-left"))))
                 .when(at + 1 < steps.len(), |d| d.child(turn("Next", steps[at + 1]).primary().icon(icon("chevron-right"))));
             // A page of its own for each step, so that it opens at its top.
-            v_flex().gap_6().children(engine).child(bar).child(here).child(buttons)
+            v_flex().gap_6().children(engine).child(self.name_line(cx)).child(bar).child(here).child(buttons)
         };
         page("New VM", actions, body, &t)
     }
@@ -268,7 +269,7 @@ impl Microman {
             cx.notify();
         });
         let three_d = Some((self.new_3d(), turn as _));
-        let list = self.app_list("new-apps", Some(crate::chooser::Pick { chosen: &self.draft.apps, had: &[], toggle, windows: false, three_d }), &has, 400., cx);
+        let list = self.app_list("new-apps", Some(crate::chooser::Pick { chosen: &self.draft.apps, had: &[], toggle, windows: false, three_d }), &has, 350., cx);
         let names: Vec<_> = has.iter().map(|a| self.library.app(a).map_or(a.as_str(), |a| &a.name)).collect();
         section("Apps", &t).when(!names.is_empty(), |d| d.child(note(format!("Already has {}.", names.join(", ")), &t))).child(list)
     }

@@ -3397,6 +3397,20 @@ index 7ae6a829..31f10c99 100644
      qemu_add_opts(&qemu_drive_opts);
      qemu_add_drive_opts(&qemu_legacy_drive_opts);
      qemu_add_drive_opts(&qemu_common_drive_opts);
+diff --git a/target/i386/whpx/whpx-all.c b/target/i386/whpx/whpx-all.c
+index 1c868a01..11e80e54 100644
+--- a/target/i386/whpx/whpx-all.c
++++ b/target/i386/whpx/whpx-all.c
+@@ -3164,7 +3164,8 @@ int whpx_accel_init(AccelState *as, MachineState *ms)
+     }
+ 
+     memset(&prop, 0, sizeof(WHV_PARTITION_PROPERTY));
+-    prop.ProcessorCount = ms->smp.cpus;
++    /* The most there may be, as processors can be added while it runs. */
++    prop.ProcessorCount = ms->smp.max_cpus;
+     hr = whp_dispatch.WHvSetPartitionProperty(
+         whpx->partition,
+         WHvPartitionPropertyCodeProcessorCount,
 diff --git a/util/cutils.c b/util/cutils.c
 index 2996baa6..4286bf63 100644
 --- a/util/cutils.c

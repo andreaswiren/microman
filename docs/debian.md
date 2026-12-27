@@ -24,8 +24,14 @@ scripts in `image/debian`, from Debian's own packages. Every VM starts from this
 - **Start menu:** search, favourites, categories, and one Settings list with
   wallpaper, look, screen, keyboard and sound. It is defined in
   `/etc/xdg/menus/compact-applications.menu`.
-- **From the next image build** (tested in a running VM, not in version 1.1.0):
-  the Windows key opens the start menu, and LXQt's own monitor tool no longer
+  Its folders are on the left. To swap the sides, right-click the start button
+  and open its settings.
+- **Look:** LXQt's dark theme in Microman's colours, with round corners. The
+  theme `microman` is made by `/usr/local/sbin/compact-look`, for the panel, the
+  menus and the window frames. picom draws the round corners and shadows of
+  windows, with `/etc/xdg/compact/picom.conf`, when the VM has graphics
+  acceleration. Choose another theme under **Settings** at any time.
+- The Windows key opens the start menu, and LXQt's own monitor tool no longer
   jumps to the largest screen size when the window changes.
 
 ## Optional apps
@@ -38,6 +44,9 @@ fingerprint stored in Microman before it installs anything.
 | Claude Desktop | Anthropic's package source | Signed | Yes |
 | ChatGPT | OpenAI's package source | Signed | Yes |
 | Codex CLI | GitHub | Checksum only | Yes |
+| GitHub Copilot CLI | GitHub | Checksum only | Not signed in |
+| Gitea CLI (`gt`) | gitea.com | Checksum only | Yes |
+| NetBird | NetBird's package source | Signed | Yes |
 | Antigravity | Google's package source | Signed | Yes |
 | Antigravity CLI (`agy`) | Google | Checksum only | Yes |
 | FortiClient 8.0 | Fortinet's package source | Signed | Yes |
@@ -47,6 +56,7 @@ fingerprint stored in Microman before it installs anything.
 | Flectar Mail (beta) | GitHub | Checksum only | Yes |
 | Node.js 26 with npm | NodeSource | Signed | Yes |
 | Rust with cargo | Debian, then rust-lang.org | Debian part signed | Yes |
+| Round corners (picom) | Debian | Signed | Yes |
 | 1Password, PowerShell | The vendor's package source | Signed | Yes |
 
 The list also has FortiClient 7.4, openfortivpn, OpenVPN, WireGuard, FileZilla,

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 
 const LIST: u64 = 8 << 20;
 /// How many versions are looked into when the highest has no file yet.
@@ -169,7 +169,7 @@ impl Web {
     /// Into `to`, which then exists only if it is complete.
     pub fn download(&self, found: &Found, to: &Path, progress: &Progress) -> Result<()> {
         let part = PathBuf::from(format!("{}.part", to.display()));
-        let result = self.fetch(found, &part, progress).and_then(|()| Ok(fs::rename(&part, to)?));
+        let result = self.fetch(found, &part, progress).and_then(|()| Ok(fs::rename(&part, to).with_context(|| format!("{} cannot be replaced. Is a VM using it?", to.display()))?));
         if result.is_err() {
             let _ = fs::remove_file(&part);
         }
@@ -253,6 +253,24 @@ pub fn unzip(zip: &Path) -> Result<PathBuf> {
     fs::rename(&part, &to)?;
     fs::remove_file(zip)?;
     Ok(to)
+}
+
+/// Whether the file is on this PC already, with the right checksum.
+pub fn is_here(found: &Found, file: &Path) -> bool {
+    fn sum<D: Digest>(file: &Path) -> std::io::Result<String>
+    where
+        D: std::io::Write,
+    {
+        let mut hash = D::new();
+        std::io::copy(&mut fs::File::open(file)?, &mut hash)?;
+        Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+    let sum = match found.sum.len() {
+        64 => sum::<Sha256>(file),
+        128 => sum::<Sha512>(file),
+        _ => return false,
+    };
+    sum.is_ok_and(|s| s.eq_ignore_ascii_case(&found.sum))
 }
 
 #[cfg(test)]

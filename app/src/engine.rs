@@ -31,13 +31,29 @@ pub fn mac(adapter: usize) -> String {
     format!("52:54:00:4d:4d:{:02x}", adapter + 2)
 }
 
+/// How many times memory can be added to a running VM.
+pub const MODULES: usize = 32;
+
+/// One more hard drive, as the engine opens it, and the device the VM sees. In
+/// a slot of its own, it can come and go while the VM runs.
+pub fn drive(number: u32, mut image: Value) -> (Value, Value) {
+    let id = crate::drives::id(number);
+    image["node-name"] = id.as_str().into();
+    image["discard"] = "unmap".into();
+    image["detect-zeroes"] = "unmap".into();
+    let device = json!({ "driver": "virtio-blk-pci", "id": format!("hd{number}"), "bus": format!("slot{number}"), "drive": id, "serial": id, "iothread": "io0", "werror": "stop", "rerror": "report" });
+    (image, device)
+}
+
 /// How the VM's machine looks. `disk` comes from `disk::Service::image`.
-pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu: bool, sound: bool) -> Vec<String> {
+pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, drives: Vec<(u32, Value)>, gpu: bool, sound: bool) -> Vec<String> {
     let vm = &saved.vm;
     let iso = vm.is_iso();
     // What Windows knows without drivers of its own.
     let plain = iso && !vm.virtio;
     let gpu = gpu && !plain;
+    let hot = !iso && !saved.job;
+    let pc = crate::hardware::host();
     let socket = |name: &str| slashes(&run.join(name));
     disk["node-name"] = "d0".into();
     disk["discard"] = "unmap".into();
@@ -50,15 +66,17 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu:
         ("-name", opt(&vm.name)),
         ("-machine", if vm.uefi { "q35,accel=whpx,vmport=off,pflash0=firmware" } else { "q35,accel=whpx,vmport=off" }.into()),
         ("-cpu", "host".into()),
-        ("-smp", vm.cpus.to_string()),
-        ("-m", format!("{}M", vm.memory)),
+        // Ready-made systems take more while they run.
+        ("-smp", if hot { let most = vm.cpus.max(pc.cpus); format!("cpus={},sockets=1,cores={most},threads=1,maxcpus={most}", vm.cpus) } else { vm.cpus.to_string() }),
+        ("-m", if hot { format!("{}M,slots={MODULES},maxmem={}M", vm.memory, vm.memory.max(pc.memory_gb << 10) + 1024) } else { format!("{}M", vm.memory) }),
         ("-boot", if iso { "strict=on,menu=on,splash-time=2000" } else { "strict=on" }.into()),
         ("-blockdev", disk.to_string()),
         ("-device", "virtio-rng-pci".into()),
         ("-global", "ICH9-LPC.disable_s3=1".into()),
         ("-global", "ICH9-LPC.disable_s4=1".into()),
         ("-device", "virtio-serial-pci".into()),
-        ("-chardev", format!("null,id=serial,logfile={}", slashes(&folder.join("logs").join("console.log")))),
+        // What it says is written down. The window can also type there.
+        ("-chardev", format!("{},id=serial,logfile={}", if saved.job { "null".into() } else { format!("socket,path={},server=on,wait=off", socket("serial.sock")) }, slashes(&folder.join("logs").join("console.log")))),
         ("-serial", "chardev:serial".into()),
         ("-qmp", format!("unix:{},server=on,wait=off", socket("engine.sock"))),
         ("-qmp", format!("unix:{},server=on,wait=off", socket("screen.sock"))),
@@ -88,6 +106,20 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu:
         add("-object", "iothread,id=io0".into());
         add("-device", format!("virtio-blk-pci,drive=d0,iothread=io0,bootindex={},werror=stop,rerror=report", if iso { place(false) } else { 0 }));
     }
+    if !plain && !saved.job {
+        // Slots at the end, so that nothing else in the VM moves. Its other
+        // devices keep the places, and names, they had without them.
+        for (n, number) in crate::drives::SLOTS.enumerate() {
+            let several = if n == 0 { ",multifunction=on" } else { "" };
+            add("-device", format!("pcie-root-port,id=slot{number},chassis={number},addr=1c.{n}{several}"));
+        }
+    }
+    for (n, (number, image)) in drives.into_iter().enumerate() {
+        let (image, device) = self::drive(number, image);
+        add("-blockdev", image.to_string());
+        let id = crate::drives::id(number);
+        add("-device", if plain { format!("ide-hd,bus=ide.{},drive={id},serial={id},werror=stop,rerror=report", n + 3) } else { device.to_string() });
+    }
     if saved.job {
         // What to do, as a small disk, and room to work in.
         let job = json!({ "driver": "vvfat", "dir": folder.join("job").to_string_lossy().replace('\\', "/"), "read-only": true });
@@ -107,7 +139,9 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu:
             add("-device", if n == 0 { format!("{drive},bootindex={}", place(true)) } else { drive });
         }
         // The keyboard is the ordinary one, which works before any system runs.
-        add("-device", "qemu-xhci".into());
+        // Older systems, and ReactOS, only know the first kind of USB. Without
+        // it they use the PS/2 mouse, which gets nothing from us.
+        add("-device", if plain { "piix3-usb-uhci" } else { "qemu-xhci" }.into());
         add("-device", "usb-tablet".into());
         add("-chardev", format!("socket,id=agent,path={}", socket("agent.sock")));
         add("-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0".into());
@@ -119,7 +153,12 @@ pub fn arguments(saved: &Saved, folder: &Path, run: &Path, mut disk: Value, gpu:
         add("-chardev", format!("socket,id=control,path={}", socket("control.sock")));
         add("-device", "virtserialport,chardev=control,name=dev.compactlxqt.control".into());
     }
-    let card = if plain { "e1000e" } else { "virtio-net-pci" };
+    let card = match vm.os.as_str() {
+        _ if !plain => "virtio-net-pci",
+        // The one that most systems know, ReactOS among them.
+        "" => "rtl8139",
+        _ => "e1000e",
+    };
     for n in 0..vm.networks.len() {
         // A cable of its own for each adapter. The engine's own network, which
         // would reach the local network, is never used.

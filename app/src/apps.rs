@@ -290,7 +290,11 @@ fn steps(app: &Known, values: &Object) -> Vec<String> {
         out.push(format!("# Add {uri} {} {}, for these packages only", repo["suite"].as_str().unwrap_or_default(), repo["components"].as_str().unwrap_or_default()));
     }
     if release.is_object() {
-        let from = release["github"].as_str().map_or("its maker".to_owned(), |g| format!("github.com/{g}"));
+        let from = match (release["github"].as_str(), release["gitea"].as_str()) {
+            (Some(g), _) => format!("github.com/{g}"),
+            (_, Some(g)) => format!("gitea.com/{g}"),
+            _ => "its maker".to_owned(),
+        };
         out.push(format!("# Download the newest release from {from} and check its checksum"));
         if release["signer"].is_object() {
             out.push(format!("# Check that it is signed with {}", release["signer"]["fingerprint"].as_str().unwrap_or_default()));
@@ -424,8 +428,9 @@ impl Microman {
                 d.child(card("Options", &t, fields).child(note("For new VMs, until the app closes || Used for new VMs, until the app is closed. A template can set them for each VM.".into(), &t).pl_1()))
             })
             .child(card("Install, as root in the VM", &t, vec![Self::commands_box(steps(app, &values), "Nothing to install.", &t)]))
-            .children(entry["winget"].as_str().map(|id| {
-                card("In a Windows VM", &t, vec![row("app-window", "With winget, which Windows 11 has", "Pick it on the VM's page After install", &t).child(value(crate::guide::winget(&[id]), &t).font_family(t.mono_font_family.clone()).text_xs())])
+            .children(crate::guide::windows_command(&[&app.id]).map(|command| {
+                let how = if entry["winget"].is_string() { "With winget, which Windows 11 has" } else { "With its maker's own script" };
+                card("In a Windows VM", &t, vec![row("app-window", how, "Pick it on the VM's page After install", &t).child(value(command, &t).font_family(t.mono_font_family.clone()).text_xs())])
             }))
             .child(card(who, &t, vec![Self::commands_box(after, "None.", &t)]).child(note("Run once, after everything || These run once, after everything is installed.".into(), &t).pl_1()));
         page(app.name.clone(), actions, body, &t)

@@ -104,6 +104,10 @@ pub struct Saved {
     /// Seconds since 1970, 0 is never.
     pub updated: i64,
     pub created: i64,
+    /// More hard drives.
+    pub drives: Vec<crate::drives::Drive>,
+    /// Its console shows instead of its screen.
+    pub headless: bool,
     /// Not a VM of the user: it makes a system (builder.rs).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub job: bool,
@@ -130,6 +134,8 @@ impl Default for Saved {
             given: Given::default(),
             updated: 0,
             created: 0,
+            drives: vec![],
+            headless: false,
             job: false,
         }
     }

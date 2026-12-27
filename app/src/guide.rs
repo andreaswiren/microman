@@ -25,14 +25,23 @@ pub fn agent_commands(os: &str) -> Option<&'static str> {
     })
 }
 
-/// Installs apps in Windows. It asks about their terms by itself.
-pub fn winget(ids: &[&str]) -> String {
-    format!("winget install --exact {}", ids.join(" "))
-}
-
-/// An app's name with winget, if Windows can have it.
-pub fn winget_id(app: &str) -> Option<String> {
-    crate::store::known(app)?["winget"].as_str().map(str::to_owned)
+/// Installs apps in Windows, from PowerShell: with winget, which asks about
+/// their terms by itself, or with the maker's script where winget has none.
+/// Nothing if one of them is not for Windows.
+pub fn windows_command(apps: &[&str]) -> Option<String> {
+    let (mut names, mut commands) = (vec![], vec![]);
+    for app in apps {
+        let entry = crate::store::known(app)?;
+        match (entry["winget"].as_str(), entry["script"].as_str()) {
+            (Some(id), _) => names.push(id.to_owned()),
+            (_, Some(address)) => commands.push(format!("irm {address} | iex")),
+            _ => return None,
+        }
+    }
+    if !names.is_empty() {
+        commands.insert(0, format!("winget install --exact {}", names.join(" ")));
+    }
+    (!commands.is_empty()).then(|| commands.join("; "))
 }
 
 const SHARE: &str = "sudo mkdir -p /mnt/shared\nsudo mount -t 9p -o trans=virtio,version=9p2000.L clxqtshare /mnt/shared";
@@ -56,6 +65,16 @@ impl Microman {
         }
     }
 
+    /// Takes out what is in the DVD drives. The VM may be running.
+    pub fn eject(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(i) = self.at(name) else { return };
+        self.set_vm(Some(i), cx, |vm| {
+            vm.dvd.clear();
+            vm.dvd2.clear();
+        });
+        self.say("The DVD is out. Put it back under Hardware or After install", cx);
+    }
+
     fn dvd_row(&self, i: Option<usize>, drive: usize, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let vm = i.map_or(&self.draft, |i| &self.machines[i].vm);
@@ -74,7 +93,7 @@ impl Microman {
         row("disc-3", name, about, &t)
             .child(change)
             .when(!dvd.is_empty(), |d| {
-                d.child(Button::new(("eject", drive)).label("Take out").small().accessibility_label(format!("Take out the {}", if drive == 0 { "DVD" } else { "second DVD" })).on_click(cx.listener(move |this, _, _, cx| this.insert(i, drive, "", cx))))
+                d.child(Button::new(("eject", drive)).label("Eject").icon(icon("eject")).small().accessibility_label(format!("Take out the {}", if drive == 0 { "DVD" } else { "second DVD" })).on_click(cx.listener(move |this, _, _, cx| this.insert(i, drive, "", cx))))
             })
     }
 
@@ -158,20 +177,20 @@ impl Microman {
             cx.notify();
         });
         let list = self.app_list("windows-apps", Some(crate::chooser::Pick { chosen: &self.windows_apps, had: &[], toggle, windows: true, three_d: None }), &[], 480., cx);
-        let wanted: Vec<String> = self.windows_apps.iter().filter_map(|id| winget_id(id)).collect();
+        let wanted: Vec<String> = self.windows_apps.iter().filter(|id| windows_command(&[id.as_str()]).is_some()).cloned().collect();
         let ids: Vec<&str> = wanted.iter().map(String::as_str).collect();
-        let command = winget(&ids);
+        let command = windows_command(&ids).unwrap_or_default();
         let (copied, name, keyboard) = (command.clone(), m.vm.name.clone(), m.saved.keyboard.clone());
-        let about = look::explained("Installed by Windows' own winget || Windows 11 and Windows Server 2025 have winget. It gets the apps from their makers and keeps them up to date with winget upgrade --all", &t).pl_1().text_sm().text_color(t.muted_foreground);
+        let about = look::explained("Installed by Windows' own winget || Windows 11 and Windows Server 2025 have winget. It gets the apps from their makers and keeps them up to date with winget upgrade --all. Gitea CLI is not in winget and comes with its maker's own script", &t).pl_1().text_sm().text_color(t.muted_foreground);
         let mut rows = vec![];
         if !ids.is_empty() {
             let buttons = h_flex()
                 .gap_2()
-                .child(Button::new("install-winget").label("Install").icon(icon("download")).small().primary().disabled(!m.has_agent()).tooltip(if m.has_agent() { "Opens winget in the VM" } else { "Needs the VM running, with its guest agent" }).accessibility_label("Install the apps in the VM").on_click(cx.listener({
+                .child(Button::new("install-winget").label("Install").icon(icon("download")).small().primary().disabled(!m.has_agent()).tooltip(if m.has_agent() { "Opens a window in the VM" } else { "Needs the VM running, with its guest agent" }).accessibility_label("Install the apps in the VM").on_click(cx.listener({
                     let (name, ids) = (name.clone(), wanted.clone());
-                    move |this, _, _, cx| this.ask_vm(&name, serde_json::json!({ "op": "install", "ids": ids }), cx)
+                    move |this, _, _, cx| this.ask_vm(&name, serde_json::json!({ "op": "install", "apps": ids }), cx)
                 })))
-                .child(Button::new("copy-winget").label("Copy").icon(icon("copy")).small().accessibility_label("Copy the winget command").on_click(move |_, window, cx| {
+                .child(Button::new("copy-winget").label("Copy").icon(icon("copy")).small().accessibility_label("Copy the install command").on_click(move |_, window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     window.push_notification("Copied", cx);
                 }))
@@ -264,10 +283,10 @@ mod tests {
     #[test]
     fn apps_for_windows() {
         let library = crate::template::Library::builtin().unwrap();
-        let id = |app: &str| super::winget_id(&library.app(app).unwrap().id);
-        assert_eq!((id("godot").as_deref(), id("unity").as_deref(), id("windows-apps")), (Some("GodotEngine.GodotEngine"), Some("Unity.UnityHub"), None));
-        let all = super::winget(&["GodotEngine.GodotEngine", "Unity.UnityHub"]);
-        assert_eq!(all, "winget install --exact GodotEngine.GodotEngine Unity.UnityHub");
+        assert!(["godot", "gitea-cli", "netbird"].iter().all(|a| library.app(a).is_some()));
+        assert_eq!((super::windows_command(&["windows-apps"]), super::windows_command(&["godot", "x"]), super::windows_command(&[])), (None, None, None));
+        let all = super::windows_command(&["gitea-cli", "godot", "netbird"]).unwrap();
+        assert_eq!(all, "winget install --exact GodotEngine.GodotEngine Netbird.Netbird; irm https://gitea.com/gitea/cli/raw/branch/main/scripts/install.ps1 | iex");
         assert!(crate::typing::text(&all, "se").is_ok() && crate::typing::text(&all, "us").is_ok());
     }
 

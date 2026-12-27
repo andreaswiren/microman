@@ -10,11 +10,12 @@ if [ -z "${INSIDE:-}" ]; then
   mkfs.ext4 -q -E lazy_itable_init=1,lazy_journal_init=1 /dev/vdb; mkdir -p $T; mount /dev/vdb $T
   # A server that does not answer once is asked again.
   for try in 1 2 3; do
-    debootstrap --variant=minbase --include=ca-certificates,mmdebstrap,debian-archive-keyring,zstd,xz-utils,parted,fdisk,e2fsprogs,udev,grub-pc-bin,curl,gnupg,python3-minimal trixie $T "$MIRROR" >/tmp/tools.log 2>&1 && break
-    [ $try = 3 ] && { tail -20 /tmp/tools.log; exit 1; }
+    debootstrap --variant=minbase --include=ca-certificates,mmdebstrap,debian-archive-keyring,zstd,xz-utils,parted,fdisk,e2fsprogs,lvm2,udev,grub-pc-bin,curl,gnupg,python3-minimal trixie $T "$MIRROR" && break
+    [ $try = 3 ] && exit 1
     umount -R $T/proc $T/sys 2>/dev/null || true; rm -rf $T/debootstrap; sleep 10
   done
   mkdir -p $T/src/image; cp -r "$SRC/." $T/src/image/; cp "$SRC/debian/packages.txt" $T/src/image/; cp /etc/resolv.conf $T/etc/
+  modprobe dm_mod
   for m in dev proc sys; do mount --rbind /$m $T/$m; done; mkdir -p $T/dev/pts; mount -t devpts devpts $T/dev/pts 2>/dev/null || true
   exec chroot $T /usr/bin/env -i INSIDE=1 PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DISK=$DISK MIRROR="$MIRROR" bash /src/image/debian/build.sh
 fi
@@ -23,6 +24,10 @@ OUT=/out
 ROOT=/work/root
 USERNAME=lxqt
 PART=${DISK}1
+# The system is on LVM, so that it can grow over more than its first disk.
+VOLUME=/dev/mapper/system-root
+# Nobody answers for udev in here.
+lvm_() { LVM_SUPPRESS_FD_WARNINGS=1 lvm "$@" --config 'activation{udev_sync=0 udev_rules=0} devices{use_devicesfile=0} backup{backup=0 archive=0}'; }
 cleanup() {
   set +e
   for m in dev/pts dev proc sys run; do umount -l "$ROOT/$m" 2>/dev/null; done
@@ -33,11 +38,14 @@ trap cleanup EXIT
 mkdir -p "$ROOT" "$OUT"
 
 echo "== Preparing the disk"
-printf 'label: dos\nstart=2048, type=83, bootable\n' | sfdisk -q "$DISK"
+printf 'label: dos\nstart=2048, type=8e, bootable\n' | sfdisk -q "$DISK"
 for i in $(seq 50); do [ -b "$PART" ] && break; sleep 0.1; done
-mkfs.ext4 -q -L clxqt-root -E lazy_itable_init=1,lazy_journal_init=1,discard "$PART"
 # Its device is made anew after the partition table was written.
-for i in $(seq 20); do mount "$PART" "$ROOT" 2>/dev/null && break; sleep 0.5; done
+for i in $(seq 20); do lvm_ pvcreate -qq -ff -y "$PART" && break; sleep 0.5; done
+lvm_ vgcreate -qq system "$PART"
+lvm_ lvcreate -qq -y -W n -l 100%FREE -n root system
+mkfs.ext4 -q -L clxqt-root -E lazy_itable_init=1,lazy_journal_init=1,discard "$VOLUME"
+mount "$VOLUME" "$ROOT"
 mountpoint -q "$ROOT"
 
 echo "== Checking the signing keys"
@@ -60,7 +68,7 @@ echo "01172f37db8543edb102e5cb5c64101c9f4686630804d49b419aa07b23a69996  $KEYS/ne
 
 echo "== Installing Debian 13 and LXQt"
 PKGS=$(sed 's/#.*//' "$SRC/packages.txt" | xargs | tr ' ' ',')
-mmdebstrap --mode=root --variant=minbase --format=directory \
+mmdebstrap --verbose --mode=root --variant=minbase --format=directory \
   --aptopt='APT::Install-Recommends "false"' \
   --aptopt='Acquire::Retries "5"' \
   --dpkgopt="$SRC/files/etc/dpkg/dpkg.cfg.d/90-compact" \
@@ -85,24 +93,9 @@ install -m 644 "$KEYS"/*.asc "$KEYS"/*.gpg "$ROOT/etc/apt/keyrings/"
 cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
 
 echo "== The look"
-# LXQt's own dark theme in Microman's colours: dark grey with light green.
-THEME="$ROOT/usr/share/lxqt/themes/microman"
-cp -rn "$ROOT/usr/share/lxqt/themes/dark/." "$THEME/"
-sed -i -E \
-  -e 's/rgba\(0, 0, 0, (50|80)%\)/#242627/g; s/background: black/background: #242627/g; s/#3c3c3c/#3a3d3e/g; s/1px solid grey/1px solid #3a3d3e/g' \
-  -e 's/#(640b0c|810b0f|50080a|780d0f|880c10)/#35523d/gI; s/#(870e10|960d12|500709|960f11)/#304036/gI; s/#(d21518|c94c21)/#8fe3a1/gI' \
-  "$THEME"/*.qss
-cat >> "$THEME/lxqt-panel.qss" <<'Q'
-
-/* The menu window is not transparent in a VM, so it needs a colour. */
-LXQtFancyMenuWindow { background: #242627; }
-#FancyMenu #AppView { background: #1d1f20; }
-#FancyMenu QListView::item:hover { background: #304036; }
-#FancyMenu QListView::item:selected { background: #8fe3a1; color: #15201a; }
-Q
-! grep -qiE '#(640b0c|810b0f|500709|870e10)' "$THEME"/*.qss
+sh "$SRC/files/usr/local/sbin/compact-look" "$ROOT"
 install -d "$ROOT/etc/skel/.config/openbox"
-sed '0,/<name>Clearlooks</s//<name>Onyx</' "$ROOT/etc/xdg/openbox/rc.xml" > "$ROOT/etc/skel/.config/openbox/rc.xml"
+sed '0,/<name>Clearlooks</s//<name>microman</' "$ROOT/etc/xdg/openbox/rc.xml" > "$ROOT/etc/skel/.config/openbox/rc.xml"
 install -d "$ROOT/usr/local/share/fonts/nerd-symbols"
 tar -C "$ROOT/usr/local/share/fonts/nerd-symbols" --no-same-owner -xf "$KEYS/nerd.tar.xz"
 in_guest fc-cache -f
@@ -156,14 +149,14 @@ in_guest systemctl set-default multi-user.target
 in_guest update-alternatives --set x-www-browser /usr/bin/firefox-esr
 
 echo "== Boot loader"
-UUID=$(blkid -s UUID -o value "$PART")
+UUID=$(blkid -s UUID -o value "$VOLUME")
 sed "s/@UUID@/$UUID/" "$SRC/files/etc/fstab" > "$ROOT/etc/fstab"
 in_guest update-initramfs -u -k all
 # Written by hand because grub-install probes the build container's devices.
 GI="$ROOT/usr/lib/grub/i386-pc"
 mkdir -p "$ROOT/boot/grub/i386-pc" "$ROOT/boot/grub/fonts"
 cp "$GI"/*.mod "$GI"/*.lst "$GI/boot.img" "$ROOT/boot/grub/i386-pc/"
-grub-mkimage -O i386-pc -d "$GI" -o "$ROOT/boot/grub/i386-pc/core.img" -p '(hd0,msdos1)/boot/grub' part_msdos ext2 biosdisk
+grub-mkimage -O i386-pc -d "$GI" -o "$ROOT/boot/grub/i386-pc/core.img" -p '(lvm/system-root)/boot/grub' part_msdos lvm ext2 biosdisk
 WHOLE=$DISK
 # Boot code goes to the MBR (keeping the partition table), core.img to the gap after it.
 CORE="$ROOT/boot/grub/i386-pc/core.img"
@@ -191,10 +184,11 @@ CMDLINE=$(. "$SRC/files/etc/default/grub"; echo "$GRUB_CMDLINE_LINUX $GRUB_CMDLI
 cat > "$ROOT/boot/grub/grub.cfg" <<G
 set timeout=0
 insmod part_msdos
+insmod lvm
 insmod ext2
 search --no-floppy --fs-uuid --set=root $UUID
 menuentry "Debian trixie" {
-  linux /boot/vmlinuz-$KVER root=UUID=$UUID ro $CMDLINE
+  linux /boot/vmlinuz-$KVER root=$VOLUME ro $CMDLINE
   initrd /boot/initrd.img-$KVER
 }
 G
@@ -220,5 +214,6 @@ df -h "$ROOT" | tail -1
 for m in dev/pts dev proc sys run; do umount "$ROOT/$m"; done
 fstrim "$ROOT" || true
 umount "$ROOT"
-e2fsck -fp "$PART" || [ $? -le 1 ]
+e2fsck -fp "$VOLUME" || [ $? -le 1 ]
+lvm_ vgchange -qq -an system
 sync

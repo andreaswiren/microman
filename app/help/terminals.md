@@ -1,11 +1,21 @@
 ## Open a terminal
 
-Click the terminal button in the title bar to fold in the terminals below the page. **+** opens:
+Click the button at the lower left of the window to fold in the terminals below the page. **PowerShell** beside the tabs opens one on this PC. **+** opens:
 
 - **PowerShell** on this PC.
-- **Linux terminal**, a small Alpine VM without a desktop. It is made the first time, from a download of about 80 MB.
+- **Linux terminal**, a small Alpine VM without a desktop. It is set up the first time, from a download of about 80 MB.
 - a terminal in a VM that is running.
 - an SSH connection.
+
+When the Linux for terminals is not installed, the overview offers it at each start. **Don't ask again** hides that.
+
+**Dock the terminals**, at the right of the tabs, moves them to the bottom, the top, the left or the right side. Drag their edge to change the size.
+
+### The serial console of a VM
+
+A VM without a desktop, such as a server, can be used through its serial console. Click the console button in the VM's title bar in **Workspace**, or **Open** under **Serial console** on its page **Hardware**. You can type in it. The switch there shows the console instead of the screen every time.
+
+Debian and Alpine VMs made by {app} have a login on it. In other systems, turn it on yourself: in most Linux systems with `sudo systemctl enable --now serial-getty@ttyS0`.
 
 ### Split, resize and move out
 

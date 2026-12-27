@@ -6,9 +6,9 @@ Drives Microman without the user's keyboard, mouse or clipboard. Each part has
 its own data folder and at most one VM running at a time.
 """
 import hashlib
-import zipfile, glob, os, re, shutil, subprocess, sys, threading, time
+import base64, zipfile, glob, os, re, shutil, subprocess, sys, threading, time
 import runner
-from PIL import Image
+from PIL import Image, ImageChops
 from runner import *
 from screens import App
 
@@ -23,7 +23,7 @@ class Window(App):
         self.own = data is None
         data = data or tempfile.mkdtemp(prefix="mm-")
         os.makedirs(f"{SHOTS}/{shots}", exist_ok=True)
-        settings = {"image_folder": os.path.abspath(test_system()), "main_folder": data, "vm_folder": data + "/VMs", "backup_folder": data + "/Backups", "template_folder": data + "/Templates", **(settings or {})}
+        settings = {"image_folder": os.path.abspath(test_system()), "main_folder": data, "vm_folder": data + "/VMs", "backup_folder": data + "/Backups", "template_folder": data + "/Templates", "no_terminal_offer": True, **(settings or {})}
         super().__init__(APP, [], f"{SHOTS}/{shots}", data=data, settings=settings, **more)
 
     def has(self, text):
@@ -31,6 +31,13 @@ class Window(App):
         while not (line := self.p.stdout.readline()).startswith("{"):
             assert line, "Microman stopped"
         return bool(json.loads(line).get("ok")) and "label" in line
+
+    def labels(self):
+        """All that show. The driver names them when one is missing."""
+        self.p.stdin.write('find label:"nothing has this name"\n'), self.p.stdin.flush()
+        while not (line := self.p.stdout.readline()).startswith("{"):
+            assert line, "Microman stopped"
+        return line
 
     def click(self, *labels, wait=400):
         for l in labels:
@@ -69,6 +76,11 @@ class Window(App):
     def inside(self, name):
         """Another connection to the VM's process, to look into the VM."""
         return Inside(self, name)
+
+    def end(self):
+        """Its VMs too, although the folder is the test's own."""
+        self.own = True
+        self.close()
 
     def close(self):
         self.p.kill(), self.p.wait()
@@ -128,7 +140,7 @@ def life():
         check("the first page offers to make a VM", w.has("New VM"))
         w.do('click label:"New VM" nth=1', "wait 600")
         w.shot("new"), w.click("System")
-        w.do('click label:"Optional, such as PAW contoso"', 'type "PAW test"', "wait 300")
+        w.do('click label:"Name of the new VM"', 'type "PAW test"', "wait 300")
         w.click("Create VM", wait=1500)
         check("a VM is made", until(lambda: os.path.exists(w.folder("PAW test") + "/vm.json")) and backing(w.disk("PAW test"))[0].endswith("debian-13-test.qcow2"))
         w.click("Start", wait=300)
@@ -167,8 +179,8 @@ def life():
         w.click("Start", wait=300)
         vm = w.inside("PAW test").until("running")
         # 100 MB more than 128 GB, less the 1 MB before the partition.
-        have = [int(n) for n in vm.run("nproc; lsblk -dbno SIZE /dev/vda /dev/vda1; free -m | awk '/Mem/{print $2}'; sudo dumpe2fs -h /dev/vda1 2>/dev/null | awk '/^Block count/{print $3}'").split()]
-        check("the VM has them, to the MB", have[0] == 5 and have[1] == 131172 << 20 and have[2] == 131171 << 20 and 3000 < have[3] <= 3333 and have[4] * 4096 == 131171 << 20, have)
+        have = [int(n) for n in vm.run("nproc; lsblk -dbno SIZE /dev/vda $(findmnt -no SOURCE /); free -m | awk '/Mem/{print $2}'; sudo dumpe2fs -h $(findmnt -no SOURCE /) 2>/dev/null | awk '/^Block count/{print $3}'").split()]
+        check("the VM has them, to the MB", have[0] == 5 and have[1] == 131172 << 20 and 0 <= (131171 << 20) - have[2] < 8 << 20 and 3000 < have[3] <= 3333 and have[4] * 4096 == have[2], have)
         vm.run("echo second > ~/note; sync"), vm.ask("shutdown")
         until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40), w.do("wait 800")
         w.click("Summary")
@@ -269,7 +281,7 @@ def copies():
         check("a VM is deleted", not os.path.exists(w.folder("Base clone restored")) and os.path.exists(w.disk("Base clone")))
         w.shot("end")
     finally:
-        w.close(), clear(data)
+        w.end(), clear(data)
 
 
 # Writes four bytes into the TPM and reads them back, with the bytes TPM commands are made of.
@@ -322,7 +334,7 @@ def tpm():
         check("and still knows what was in it", got == "kept", got)
         vm.ask("shutdown")
     finally:
-        w.close(), clear(data)
+        w.end(), clear(data)
 
 
 def background():
@@ -331,7 +343,7 @@ def background():
     os.makedirs(data + "/VMs")
     w = Window(data=data, shots="background")
     try:
-        w.do('click label:"New VM" nth=1', "wait 600", 'click label:"System"', "wait 400", 'click label:"Optional, such as PAW contoso"', 'type "Safe"', "wait 300")
+        w.do('click label:"New VM" nth=1', "wait 600", 'click label:"System"', "wait 400", 'click label:"Name of the new VM"', 'type "Safe"', "wait 300")
         w.click("Create VM", wait=2000)
         w.click("Protect with a PIN", wait=700), w.do('type "2468"', 'click label:"The same again"', 'type "2468"', "key enter", "wait 1500")
         w.click("Save to a file", "I have kept it")
@@ -353,8 +365,8 @@ def background():
         w.shot("unlocked")
         check("the PIN opens it while it runs", not w.has("Unlock Safe") and w.has("Open Safe"))
         w.row(0), w.shot("page")
-        w.do("click 70 254 right", "wait 500"), w.click("Turn off at once", wait=700), w.shot("turn-off")
-        w.sure("Turn off", 1500)
+        w.do("click 70 254 right", "wait 500"), w.click("Power", "Power off", wait=700), w.shot("turn-off")
+        w.sure("Power off", 1500)
         check("it can be turned off at once", until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 20))
         w.do("wait 1000"), w.click("Start", wait=300)
         vm = w.inside("Safe").until("running")
@@ -364,7 +376,7 @@ def background():
         log = open(w.folder("Safe") + "/logs/vm.log").read()
         check("nothing went wrong on the way", "error" not in log.lower() and "unexpected" not in log, log[-300:])
     finally:
-        w.close(), clear(data)
+        w.end(), clear(data)
 
 
 def files():
@@ -431,7 +443,7 @@ def files():
         w.row(0), w.do("wait 1200"), w.shot("off")
         check("nothing of it is shown after it was shut down", not w.has("File Papers"))
     finally:
-        w.close(), clear(data), shutil.rmtree(share), shutil.rmtree(pc)
+        w.end(), clear(data), shutil.rmtree(share), shutil.rmtree(pc)
 
 
 def clear(data):
@@ -501,7 +513,7 @@ def shells():
         w.click("Close terminal Box", wait=1500)
         check("closing the tab ends the shell", int(box.run("ls /dev/pts | wc -l")) == int(before) - 1, before)
     finally:
-        w.close(), clear(data)
+        w.end(), clear(data)
 
 
 def split():
@@ -631,6 +643,205 @@ def full():
         w.close(), clear(w.data)
 
 
+def titlebar():
+    """The buttons in the title bar, clicked as Windows does it, and the offer of the terminals."""
+    u = ctypes.WinDLL("user32")
+    u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    u.SendMessageW.restype = ctypes.c_ssize_t
+    found = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    w = Window(shots="titlebar", settings={"no_terminal_offer": False})
+
+    def handle():
+        all = []
+
+        @found
+        def each(h, _):
+            pid = ctypes.c_ulong()
+            u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid))
+            r = (ctypes.c_long * 4)()
+            u.GetClientRect(ctypes.c_void_p(h), r)
+            if pid.value == w.p.pid and r[2] > 500:
+                all.append(h)
+            return True
+        u.EnumDesktopWindows(None, each, None)
+        return ctypes.c_void_p(all[0])
+
+    def press(x, y):
+        """What Windows says is there. A click is sent on as it would do."""
+        h = handle()
+        scale = u.GetDpiForWindow(h) / 96
+        at = (ctypes.c_long * 2)(round(x * scale), round(y * scale))
+        inside = at[1] << 16 | at[0]
+        u.SendMessageW(h, 0x200, 0, ctypes.c_ssize_t(inside)), time.sleep(.2)
+        u.ClientToScreen(h, at)
+        what = u.SendMessageW(h, 0x84, 0, ctypes.c_ssize_t((at[1] & 0xffff) << 16 | at[0] & 0xffff))
+        if what == 1:
+            u.SendMessageW(h, 0x201, 1, ctypes.c_ssize_t(inside)), u.SendMessageW(h, 0x202, 0, ctypes.c_ssize_t(inside)), time.sleep(.5)
+        return what
+    try:
+        w.do("wait 500"), w.shot("start")
+        check("empty space in the title bar moves the window", press(500, 17) == 2)
+        what = press(22, 17)
+        check("a click folds the left side", what == 1 and w.has("Unfold the left side"), what)
+        check("and unfolds it", press(22, 17) == 1 and w.has("Fold the left side"))
+        bottom = 886
+        what = press(22, bottom)
+        check("a click shows the terminals", what == 1 and w.has("Fold the terminals"), what), w.shot("terminals")
+        check("and folds them", press(22, bottom) == 1 and w.has("Show the terminals"))
+        offered = not w.has("Install Linux for the terminals")
+        print("    the image folder has Alpine already" if offered else "    Alpine is missing")
+        images = w.data + "/Bare"
+        os.makedirs(images)
+        subprocess.run(["cmd", "/c", "mklink", "/J", os.path.normpath(images + "/engine-test"), os.path.normpath(runner.ENGINE)], check=True, stdout=subprocess.DEVNULL)
+        json.dump({"engine": "test"}, open(images + "/system.json", "w"))
+        w.p.kill(), w.p.wait()
+        bare = {"no_terminal_offer": False, "image_folder": os.path.normpath(images)}
+        two = Window(data=w.data, shots="titlebar", settings=bare)
+        two.do("wait 500"), two.shot("offer")
+        check("the terminals are offered at the start", two.has("Install Linux for the terminals"))
+        two.click("Not now"), check("not now", not two.has("Install Linux for the terminals"))
+        two.p.kill(), two.p.wait()
+        two = Window(data=w.data, shots="titlebar", settings=bare)
+        two.do("wait 500"), check("they are offered at the next start", two.has("Install Linux for the terminals"))
+        two.click("Don't ask again"), two.do("wait 500")
+        check("and never again", not two.has("Install Linux for the terminals") and json.load(open(two.data + "/settings.json", encoding="utf8"))["no_terminal_offer"])
+        two.close(), os.rmdir(images + "/engine-test")
+    finally:
+        w.close(), clear(w.data)
+
+
+def live(pin=False):
+    """Disks that grow, come and go while Debian runs."""
+    w = Window(shots="livepin" if pin else "live")
+    name = "Box"
+    amount = lambda field, text: w.do(f'click label:"{field} amount"', "key ctrl-a", f'type "{text}"', "wait 300")
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600", 'click label:"Name of the new VM"', 'type "Box"', "wait 300"), w.click("Create VM", wait=1500)
+        until(lambda: os.path.exists(w.folder(name) + "/vm.json")), w.do("wait 800")
+        if pin:
+            w.click("Protect with a PIN", wait=700), w.do('type "2468"', 'click label:"The same again"', 'type "2468"', "key enter", "wait 1500"), w.click("I have kept it")
+            until(lambda: open(w.folder(name) + "/disk.qcow2", "rb").read(14) == b"Encrypted disk"), until(lambda: not w.has("Encrypting or decrypting")), w.do("wait 800")
+        w.click("Start", wait=300)
+        vm = w.inside(name).until("running", 150)
+        until(lambda: not vm.status.get("task") and w.saved(name)["first"] == [], 60), w.do("wait 1500")
+        root = lambda: int(vm.run("df -BM --output=size / | tail -1").strip(" M"))
+        before = root()
+        w.click("Hardware", wait=600)
+        has = lambda: tuple(int(n) for n in vm.run("nproc; free -m | awk '/Mem/{print $2}'").split())
+        first, had = has(), w.saved(name)["vm"]["cpus"]
+        w.click("One processor more", "One processor more", wait=1500)
+        check("processors are added while it runs", until(lambda: has()[0] == had + 2, 20), (first, has()))
+        w.click("One processor less", "One processor less", "One processor less", wait=1500)
+        check("and taken away", until(lambda: has()[0] == had - 1, 20), has()), w.click("One processor more", wait=1500)
+        check("and given back", until(lambda: has()[0] == had, 20), has())
+        w.click("Memory in GB"), amount("Memory", "10"), w.click("Save memory", wait=1500), w.shot("memory")
+        check("memory is added while it runs", until(lambda: first[1] + 1950 < has()[1] < first[1] + 2100, 20) and w.saved(name)["vm"]["memory"] == 10240, (first, has()))
+        print("clock:", vm.run("cat /sys/devices/system/clocksource/clocksource0/current_clocksource; sudo dmesg | grep -i 'tsc\\|unstable' | tail -3"))
+        amount("Disk", "100"), w.shot("typed"), w.click("Save disk", wait=1500), w.shot("grown")
+        check("the system's disk grows while it runs, with its file system", until(lambda: root() > before + 30000, 30) and w.saved(name)["vm"]["disk"] == 100, (before, root()))
+        amount("New drive", "3"), w.click("Add hard drive", wait=1500)
+        size = lambda: vm.run("findmnt -bno SIZE /mnt/drive-2")
+        check("a drive is added while it runs", until(lambda: size().isdigit(), 30) and vm.run("echo data > /mnt/drive-2/note && cat /mnt/drive-2/note") == "data", size()), w.do("wait 800"), w.shot("added")
+        w.click("Enlarge hard drive 2", wait=500), amount("New drive", "6"), w.shot("enlarge"), w.click("Enlarge", wait=1500)
+        check("and grows, with what is on it", until(lambda: size().isdigit() and int(size()) > 5e9, 30) and vm.run("cat /mnt/drive-2/note") == "data" and w.saved(name)["drives"] == [{"number": 2, "size": 6144}], size())
+        vm.run("(cd /mnt/drive-2; setsid sleep 600 >/dev/null 2>&1 &)"), w.do("wait 800")
+        w.click("Remove hard drive 2", wait=700), w.sure("Remove drive", 2500), w.shot("busy")
+        file = w.folder(name) + "/drive-2.qcow2"
+        check("it stays while a program uses it", os.path.exists(file) and len(w.saved(name)["drives"]) == 1 and vm.run("cat /mnt/drive-2/note") == "data")
+        vm.run("pkill sleep"), w.click("Remove hard drive 2", wait=700), w.sure("Remove drive", 1500)
+        check("and goes when it is free", until(lambda: not os.path.exists(file), 25) and w.saved(name)["drives"] == [] and vm.run("ls /mnt; grep -c drive-2 /etc/fstab; ls /sys/block | grep -c vd") == "0\n1", vm.run("ls /mnt /sys/block"))
+        amount("New drive", "2"), w.click("Add hard drive", wait=1500)
+        check("another takes its place", until(lambda: size().isdigit(), 30), size())
+        vm.ask("reboot"), until(lambda: vm.status.get("state") != "running", 40), vm.until("running", 90)
+        check("all is there after a restart", until(lambda: size().isdigit(), 20) and root() > before + 30000 and has()[0] == had and has()[1] > first[1] + 1900, (size(), root(), has()))
+        w.do("wait 800"), w.shot("end")
+    finally:
+        w.end(), clear(w.data)
+
+
+def drives():
+    """More hard drives, the serial console, and another name for a VM."""
+    w = Window(shots="drives")
+    gone = lambda: until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40)
+    name = "Box"
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600", 'click label:"Name of the new VM"', 'type "Box"', "wait 300"), w.shot("new")
+        w.click("Create VM", wait=1500), until(lambda: os.path.exists(w.folder(name) + "/vm.json")), w.do("wait 800"), w.shot("summary")
+        w.do('click label:"New VM" nth=0', "wait 600", 'click label:"Name of the new VM"', 'type "bOX"', "wait 300"), w.click("Create VM", wait=600), w.shot("taken")
+        check("two VMs cannot have the same name", os.listdir(w.data + "/VMs") == ["Box"])
+        w.row(0), w.click("Edit processors"), check("Edit opens the hardware", w.has("Add hard drive"))
+        w.do('click label:"New drive amount"', "key ctrl-a", 'type "3"', "wait 300"), w.click("Add hard drive", wait=1500), w.shot("hardware")
+        drive = lambda: w.folder(name) + "/drive-2.qcow2"
+        check("a drive is added", until(lambda: os.path.exists(drive()) and w.saved(name).get("drives") == [{"number": 2, "size": 3072}]), w.saved(name).get("drives"))
+        w.click("Summary"), w.click("Protect with a PIN", wait=700), w.do('type "2468"', 'click label:"The same again"', 'type "2468"', "key enter", "wait 1500")
+        w.click("Copy the recovery key", wait=300), w.shot("key"), w.click("Save to a file", "I have kept it")
+        head = lambda: open(drive(), "rb").read(16)
+        check("the drive is encrypted with the VM", until(lambda: head() == b"Encrypted disk 1"), head()), until(lambda: not w.has("Encrypting or decrypting")), w.do("wait 800")
+        w.click("Start", wait=300), w.click("Go to Workspace", wait=2500), w.shot("starting")
+        vm = w.inside(name).until("running", 150)
+        until(lambda: w.saved(name)["first"] == [], 60)
+        check("the VM has it, formatted", vm.run("findmnt -no FSTYPE /mnt/drive-2; echo data > /mnt/drive-2/note && cat /mnt/drive-2/note") == "ext4\ndata", vm.run("lsblk; cat /etc/fstab"))
+        w.do("wait 1500"), w.click(f"Console of {name}", wait=1200), w.do("click 800 500", "key enter", "wait 800")
+        w.do("""type "id -un > /tmp/typed; stty size >> /tmp/typed; tty >> /tmp/typed" """.strip(), "key enter", "wait 1200"), w.shot("console")
+        typed = vm.run("cat /tmp/typed")
+        check("what is typed in the console arrives", typed.startswith("lxqt") and typed.endswith("/dev/ttyS0"), typed)
+        vm.ask("shutdown"), gone()
+        w.row(0), w.do("wait 1000"), w.click("Back up", wait=700)
+        zips = lambda: glob.glob(w.data + "/Backups/*.zip")
+        check("a backup has the drive", until(lambda: zips(), 200) and "drive-2.qcow2" in zipfile.ZipFile(zips()[0]).namelist(), zips()), w.do("wait 1500")
+        w.click("Rename the VM", wait=600), w.do("key ctrl-a", 'type "PAW kund"', "wait 300"), w.shot("rename"), w.click("Give it this name", wait=1500), w.shot("renamed")
+        name = "PAW kund"
+        check("the VM has another name", os.listdir(w.data + "/VMs") == [name] and w.saved(name)["vm"]["name"] == name and w.has("Rename the VM"), os.listdir(w.data + "/VMs"))
+        check("and its backup too", os.path.basename(zips()[0]).startswith(name + " "), zips())
+        w.known = {}
+        w.click("Start", wait=300)
+        vm = w.inside(name).until("running", 90)
+        until(lambda: w.saved(name)["first"] == [], 60)
+        check("it still opens, with its drive and the new name inside", vm.run("cat /mnt/drive-2/note /etc/hostname") == "data\npaw-kund", vm.run("cat /mnt/drive-2/note /etc/hostname"))
+        vm.ask("shutdown"), gone()
+        w.do("wait 800"), w.click("Hardware", "Remove hard drive 2", wait=700), w.shot("remove"), w.sure("Remove drive", 1500)
+        check("the drive is removed", until(lambda: not os.path.exists(drive())) and w.saved(name)["drives"] == [])
+        w.click("Start", wait=300)
+        vm = w.inside(name).until("running", 90)
+        until(lambda: w.saved(name)["first"] == [], 60)
+        check("and forgotten in the VM", vm.run("grep -c drive-2 /etc/fstab; ls /mnt") == "0", vm.run("ls /mnt"))
+        vm.ask("shutdown"), gone()
+    finally:
+        w.close(), clear(w.data)
+
+
+def reactos():
+    """ReactOS knows only older hardware: its mouse, screen and network. Needs its ISO file, in MICROMAN_REACTOS."""
+    data = tempfile.mkdtemp(prefix="mm-")
+    folder = data + "/VMs/React"
+    os.makedirs(folder)
+    subprocess.run([test_system() + "/engine-test/bin/qemu-img.exe", "create", "-q", "-f", "qcow2", folder + "/disk.qcow2", "10G"], check=True)
+    vm = {"name": "React", "cpus": 1, "memory": 2048, "system": "iso", "desktop": "installer", "os": "", "virtio": False, "dvd": os.environ["MICROMAN_REACTOS"], "disk": "10 GB", "networks": ["limited"], "boot": ["disk", "dvd"]}
+    with open(folder + "/vm.json", "w") as f:
+        json.dump({"synced": [], "first": [], "vm": vm}, f)
+    w = Window(data=data, shots="reactos")
+    def seen(name):
+        w.shot(name)
+        return Image.open(f"{SHOTS}/reactos/{name}.png").convert("RGB")
+    try:
+        w.row(0), w.click("Start", wait=300), w.inside("React"), w.click("Go to Workspace")
+        # The grey of its first screen, then the picture of space behind the window.
+        started = until(lambda: len(seen("starting").crop((300, 200, 1400, 850)).getcolors(1 << 24)) > 3000, 90)
+        check("ReactOS starts", started), w.do("wait 5000")
+        picture = seen("started").crop((230, 150, 1460, 860))
+        # The window's Language list is the wide dark bar left of its button.
+        dark = [(x, y) for y in range(picture.height) for x in range(0, picture.width - 160, 4) if all(max(picture.getpixel((x + k, y))) < 90 and min(picture.getpixel((x + k, y))) > 50 for k in (100, 120, 140, 159))]
+        assert dark, "its first window does not show"
+        x, y = dark[len(dark) // 2]
+        w.do(f"click {x + 230 + 60} {y + 150}", "wait 1500")
+        change = ImageChops.difference(seen("clicked").crop((230, 150, 1460, 860)), picture).getbbox()
+        check("its mouse clicks", change and change[3] - change[1] > 60, change)
+        asked = lambda: [l for f in glob.glob(folder + "/logs/*") for l in open(f, encoding="utf8", errors="replace") if "dhcp" in l.lower()]
+        print("   ", os.listdir(folder + "/logs"), asked()[:3])
+    finally:
+        w.end(), clear(data)
+
+
 def linux():
     """The small Linux VM for terminals."""
     w = Window(shots="linux")
@@ -677,6 +888,12 @@ def first():
         until(lambda: w.saved(name)["given"]["network"], 20)
         web = "curl -s -o /dev/null -m 10 -w '%{http_code}' "
         check("IPv4 and IPv6 reach the internet", vm.run(web + "-4 https://dl-cdn.alpinelinux.org/alpine/") == "200" and vm.run(web + "-6 https://deb.debian.org/") == "200", vm.run("ip -br a"))
+        has = lambda: [int(n) for n in vm.run("nproc; free -m | awk '/Mem/{print $2}'; df -BM / | awk 'END{print $2+0}'").split()]
+        was, before = w.saved(name)["vm"], has()
+        w.do("wait 500"), w.click(f"Go to {name}", "Hardware", "One processor more", "Memory in MB", wait=800)
+        w.do('click label:"Memory amount"', "key ctrl-a", f'type "{was["memory"] + 512}"', "wait 300"), w.click("Save memory", wait=1500)
+        w.do('click label:"Disk amount"', "key ctrl-a", 'type "40"', "wait 300"), w.click("Save disk", wait=1500), w.shot("hardware")
+        check("it takes a processor, memory and disk while it runs", until(lambda: has()[0] == before[0] + 1 and has()[1] > before[1] + 450 and has()[2] > before[2] + 10000, 25), (before, has()))
         check("the local network is out of reach", vm.run("curl -s -m 4 http://192.168.1.1/; echo $?").splitlines()[-1] != "0")
         size = os.path.getsize(glob.glob(images + "/alpine-*.qcow2")[0]) / 1e6
         check("nothing is left of making it", not os.path.exists(images + "/making-alpine") and size < 200, f"{size:.0f} MB")
@@ -685,6 +902,59 @@ def first():
         check("nothing went wrong", not vm.status.get("error"), vm.status.get("error"))
         vm.ask("shutdown"), until(lambda: not glob.glob(data + "/run/*/vm.sock"), 40)
         w.click("Go to Settings"), w.do("scroll 700 500 0 -2600", "wait 500"), w.shot("settings")
+    finally:
+        w.close()
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='microman.exe'\" | Where-Object { $_.CommandLine -like '*--run-vm*" + os.path.basename(data) + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
+        time.sleep(1)
+        os.rmdir(images + "/engine-test")
+        clear(data)
+
+
+def debian():
+    """Makes Debian from nothing, with its progress and output, and starts a VM with it. Takes about 7 minutes."""
+    data = tempfile.mkdtemp(prefix="mm-")
+    images = data + "/Systems"
+    os.makedirs(images)
+    subprocess.run(["cmd", "/c", "mklink", "/J", os.path.normpath(images + "/engine-test"), os.path.normpath(runner.ENGINE)], check=True, stdout=subprocess.DEVNULL)
+    json.dump({"engine": "test"}, open(images + "/system.json", "w"))
+    w = Window(data=data, shots="debian", settings={"no_terminal_offer": False, "image_folder": os.path.normpath(images), "iso_folder": os.path.normpath(data + "/ISO files")})
+    has = lambda name: os.path.exists(images + "/images.json") and name in open(images + "/images.json").read()
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600"), w.click("Create VM", wait=1500), w.shot("download")
+        making = until(lambda: "Making: Step 2 of" in w.labels() or "Making: Step 3 of" in w.labels(), 150)
+        check("the step and how many there are show", making), w.do("wait 3000"), w.shot("output")
+        check("what it does shows", w.has("Hide output"))
+        w.click("Hide output", wait=300), check("and can be hidden", w.has("Show output")), w.click("Show output")
+        # The ISO file is in use by now.
+        w.click("Install Linux for the terminals", wait=3000), w.shot("both")
+        check("the Linux for terminals is made at the same time", until(lambda: has("alpine"), 150))
+        for n in range(75):
+            if until(lambda: has("debian-13"), 12):
+                break
+            w.shot(f"at-{n:02}")
+        check("Debian is made", has("debian-13"), os.listdir(images))
+        print(open(images + "/making-times.json").read().replace("\n", " "))
+        if keep := os.environ.get("KEEP_IMAGE"):
+            shutil.copy(glob.glob(images + "/debian-13-*.qcow2")[0], keep)
+        until(lambda: os.path.isdir(data + "/VMs") and os.listdir(data + "/VMs"), 30)
+        name = os.listdir(data + "/VMs")[0]
+        until(lambda: os.path.exists(w.folder(name) + "/vm.json"), 30), w.do("wait 1500")
+        w.click(f"Start {name}", "Go to Workspace", wait=300)
+        for n in range(6):
+            w.shot(f"start-{n}"), w.do("wait 1000")
+            if n == 1:
+                check("the console shows while it starts", w.has(f"Show the screen of {name}"))
+        w.inside(name).until("running", 90), w.do("wait 4000"), w.shot("running")
+        vm = w.inside(name)
+        root = lambda: vm.run("findmnt -no SOURCE /; df -BM --output=size / | tail -1").split()
+        before = root()
+        check("its system is on LVM", before[0] == "/dev/mapper/system-root", vm.run("lsblk"))
+        w.do("wait 500"), w.click(f"Go to {name}", "Hardware", wait=600), w.do('click label:"Disk amount"', "key ctrl-a", 'type "90"', "wait 300"), w.click("Save disk", wait=1500)
+        check("and grows while it runs", until(lambda: int(root()[1][:-1]) > int(before[1][:-1]) + 24000, 30), (before, root())), w.click("Go to Workspace", wait=800)
+        check("then its screen", not w.has(f"Show the screen of {name}"))
+        w.click(f"Console of {name}"), w.shot("console"), check("the console can be opened again", w.has(f"Show the screen of {name}"))
+        w.click(f"Screen of {name}"), check("and left", not w.has(f"Show the screen of {name}"))
+        w.inside(name).ask("shutdown"), until(lambda: not glob.glob(data + "/run/*/vm.sock"), 40)
     finally:
         w.close()
         subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='microman.exe'\" | Where-Object { $_.CommandLine -like '*--run-vm*" + os.path.basename(data) + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
@@ -709,7 +979,7 @@ def ssh():
     try:
         w.click("Go to Credentials", wait=600), w.shot("places")
         check("it asks whether to use the online folder", w.has("Use this: OneDrive") and w.has("Use this: This PC only") and not os.listdir(online))
-        w.click("Use this: OneDrive", "Use a PIN", wait=700), w.do('type "2468"', 'click label:"The same again"', 'type "2468"', "key enter", "wait 1800"), w.shot("recovery")
+        w.click("Use this: OneDrive", "Use a PIN", wait=700), w.do('type "2468"', 'click label:"The same again"', 'type "2468"', "key enter", "wait 1800"), w.shot("recovery"), w.click("Copy the recovery key", wait=300), w.shot("recovery-copied")
         w.click("I have kept it", wait=600)
         check("the store is made there", os.path.exists(store + "/vault.json") or os.listdir(store), os.listdir(store))
         w.click("New credential", wait=600)
@@ -811,6 +1081,187 @@ def update():
         APP = was
 
 
+def workspace():
+    """Dragging things from the left side into the workspace, with three remote desktops of the test server."""
+    exe = max(glob.glob(ROOT + "/build/rdp-target/debug/deps/passkeys-*.exe"), key=os.path.getmtime)
+    names, servers, ports = ["Ada", "Bo", "Cy"], [], []
+    for _ in names:
+        servers.append(subprocess.Popen([exe, "by_hand", "--ignored", "--nocapture"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8"))
+        while not (line := servers[-1].stdout.readline()).startswith("port "):
+            assert line, "the test server did not start"
+        ports.append(line.split()[1])
+        threading.Thread(target=servers[-1].stdout.read, daemon=True).start()
+    w = Window(shots="workspace")
+    field = lambda label, text: w.do(f'click label:"{label}"', "key ctrl-a", f'type "{text}"', "wait 100")
+    def box(label):
+        b = w.do(f'find label:"{label}"')
+        b = b.get("bounds") or b["elements"][0]["bounds"]
+        return [round(float(b[k])) for k in ("x", "y", "width", "height")] if isinstance(b, dict) else [round(float(n)) for n in b]
+    tiles = lambda: {n: box("Tile " + n) for n in names if w.has("Tile " + n)}
+    def drag(what, onto, x, y, name, says=""):
+        """Holds it over a place in a tile, takes a picture, and lets go. The answer is whether the marker says so."""
+        l, t, wide, high = box(onto) if isinstance(onto, str) else onto
+        at = f"{l + round(wide * x)} {t + round(high * y)}"
+        a = box(what)
+        w.do(f"down {a[0] + a[2] // 3} {a[1] + a[3] // 2}", f"move {a[0] + a[2] // 3 + 20} {a[1] + a[3] // 2 + 9}", "wait 100", f"move {l + wide // 2} {t + high // 2}", "wait 100", f"move {at}", "wait 300"), w.shot(name)
+        said = w.has("Drop: " + says)
+        w.do(f"up {at}", "wait 900"), w.shot(name + "-done")
+        return said
+    try:
+        for n, port in zip(names, ports):
+            w.click("New remote desktop", wait=500), field("Address", f"127.0.0.1:{port}"), field("Name", n), w.click("Save connection", wait=500)
+            w.click("Connect", wait=500), field("User name", "test-user"), field("Password", "made-up-Pässword"), w.click("Log in", wait=1500), w.click("Trust and connect", wait=1500)
+        w.click("Go to Workspace"), w.shot("one")
+        check("only the last one shows, without buttons for the others", list(tiles()) == ["Cy"] and not w.has("Show Ada"), tiles())
+        said = drag("Go to Ada", "Tile Cy", .9, .5, "right", "Ada right of Cy")
+        t = tiles()
+        check("dropped at the right edge, it is on the right", said and t["Ada"][0] > t["Cy"][0] and t["Ada"][1] == t["Cy"][1], (said, t))
+        said = drag("Go to Bo", "Tile Ada", .5, .08, "above", "Bo above Ada")
+        t = tiles()
+        check("at the upper edge, it is above", said and t["Bo"][0] == t["Ada"][0] > t["Cy"][0] and t["Bo"][1] < t["Ada"][1] and t["Cy"][3] > 1.8 * t["Bo"][3], (said, t))
+        l, top, wide, _ = t["Bo"]
+        w.do(f"down {l + 60} {top + 16}", f"move {l + 80} {top + 26}", "wait 100"), w.do(f"move {t['Cy'][0] + 200} {t['Cy'][1] + 300}", "wait 300"), w.shot("swap")
+        said = w.has("Drop: Bo and Cy change places")
+        w.do(f"up {t['Cy'][0] + 200} {t['Cy'][1] + 300}", "wait 700"), w.shot("swapped")
+        n = tiles()
+        check("a tile dropped in the middle of another changes places with it", said and n["Bo"] == t["Cy"] and n["Cy"] == t["Bo"], (said, n))
+        w.click("Hide Cy", wait=700)
+        check("a hidden one leaves its room to the others", list(tiles()) == ["Ada", "Bo"], tiles())
+        said = drag("Go to Cy", "Tile Bo", .5, .5, "instead", "Cy instead of Bo")
+        n = tiles()
+        check("one from the left side takes the place", said and list(n) == ["Ada", "Cy"] and n["Cy"][0] < n["Ada"][0], (said, n))
+        drag("Go to Bo", [40, 400, 100, 40], .5, .5, "nowhere")
+        check("dropped elsewhere, nothing changes", list(tiles()) == ["Ada", "Cy"] and not w.has("Drop: "))
+        w.click("Rows", wait=600)
+        n = tiles()
+        check("the ready arrangements still work", n["Ada"][0] == n["Cy"][0], n)
+        w.click("Hide Ada", "Hide Cy", wait=500), w.shot("empty")
+        said = drag("Go to Bo", [300, 150, 1100, 700], .5, .5, "first", "Show Bo here")
+        check("into an empty workspace", said and list(tiles()) == ["Bo"], (said, tiles()))
+        w.do("click 70 351 right", "wait 500"), w.shot("menu")
+    finally:
+        [s.kill() for s in servers], w.close(), clear(w.data)
+
+
+VIDEO = r"""ffmpeg -version >/dev/null 2>&1 || (sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null)
+[ -f /tmp/v.webm ] || ffmpeg -loglevel error -f lavfi -i testsrc2=size=854x480:rate=30 -t 20 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 2M /tmp/v.webm
+cat > /tmp/v.html <<'X'
+<body style='margin:0;background:#000'><video id=v src=v.webm muted autoplay loop style='width:100vw;height:100vh'></video><script>
+let n=0;(function f(){n++;requestAnimationFrame(f)})();setTimeout(()=>{let a=v.getVideoPlaybackQuality(),m=n;setTimeout(()=>{let b=v.getVideoPlaybackQuality(),g=document.createElement('canvas').getContext('webgl'),d=g&&g.getExtension('WEBGL_debug_renderer_info');document.title='R '+(d?g.getParameter(d.UNMASKED_RENDERER_WEBGL):'no webgl')+' '+innerWidth+'x'+innerHeight+' page '+(n-m)/8+'/s, video '+(b.totalVideoFrames-a.totalVideoFrames)/8+'/s, dropped '+(b.droppedVideoFrames-a.droppedVideoFrames)/8+'/s'},8000)},4000)</script>
+X
+pkill chromium; sleep 1; (DISPLAY=:0 chromium FLAGS --no-first-run --start-fullscreen --user-data-dir=/tmp/prof file:///tmp/v.html >/tmp/chr.log 2>&1 &)"""
+
+
+def dock():
+    """The terminals fold in from every side of the page."""
+    w = Window(shots="dock")
+    kept = lambda key: json.load(open(w.data + "/settings.json", encoding="utf8")).get(key)
+    def at(label):
+        b = w.do(f'find label:"{label}"')["elements"][0]["bounds"]
+        return round(b["x"]), round(b["y"])
+    try:
+        w.click("Show the terminals", wait=500), w.shot("empty"), w.click("New PowerShell")
+        check("PowerShell opens from its own button", until(lambda: "PS C:" in w.terminal(), 20))
+        seen = {"Bottom": at("New terminal")}
+        for side in ("Top", "Left", "Right"):
+            w.click("Dock the terminals", side, wait=600), w.shot(side), seen.update({side: at("New terminal")})
+            check(f"docked: {side}, and what runs goes on", kept("terminal_dock") == side.lower() and "PS C:" in w.terminal())
+        (bx, by), (tx, ty), (lx, ly), (rx, ry) = (seen[s] for s in ("Bottom", "Top", "Left", "Right"))
+        check("each at its own side", by > 500 and ty < 100 and lx < 500 and ly < 100 and rx > 900 and ry < 100, seen)
+        w.do(f"drag {rx - 147} 500 to 700 500 steps=6"), w.do("wait 400"), w.shot("dragged")
+        check("its edge can be dragged", at("New terminal")[0] < rx - 100, (rx, at("New terminal")))
+        w.click("Fold the terminals", wait=400)
+        check("it folds away", not w.has("New terminal"))
+        w.click("Show the terminals", wait=400)
+        check("and comes back at the same side", at("New terminal")[0] < rx - 100)
+    finally:
+        w.close(), clear(w.data)
+
+
+def speed():
+    """How fluent a video is in windows of several sizes. Numbers only: SPEED=WIDTHxHEIGHT,... and CPUS=N."""
+    data = tempfile.mkdtemp(prefix="mm-")
+    v = Runner(APP, test_system(), data=data, name="Box", vm={"memory": 4096, "cpus": int(os.environ.get("CPUS", 2))}, first=[])
+    v.start()
+    w = Window(data=data, shots="speed")
+    try:
+        w.click("Go to Workspace", wait=1500)
+        if os.environ.get("PICOM"):
+            v.run("sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends picom >/dev/null", timeout=100)
+            conf = open(ROOT + "/image/files/etc/xdg/compact/picom.conf", encoding="utf8").read()
+            print(v.run(f"cat > /tmp/picom.conf <<'X'\n{conf}\nX\n(DISPLAY=:0 picom --config /tmp/picom.conf --backend {os.environ['PICOM']} >/tmp/picom.log 2>&1 &); sleep 2; head -5 /tmp/picom.log; pgrep -a picom"), flush=True)
+        sizes = [tuple(map(int, s.split("x"))) for s in os.environ.get("SPEED", "1500x900,3840x2160,5120x2160").split(",")]
+        for (wide, high), flags in ((s, f) for s in sizes for f in os.environ.get("FLAGS", "").split("|")):
+            w.do(f"resize {wide} {high}", "wait 2500"), w.shot(f"{wide}x{high}-desktop"), v.run(VIDEO.replace("FLAGS", flags), timeout=120)
+            at = os.path.getsize(f"{SHOTS}/speed/microman.log")
+            time.sleep(6)
+            load = v.run("top -b -n 2 -d 5 | awk '/^top/{n++} n==2' | sed -n '3p;8,11p' | cut -c1-100")
+            time.sleep(4)
+            title = v.run("DISPLAY=:0 xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*' | while read i; do DISPLAY=:0 xprop -id $i _NET_WM_NAME; done | grep -o 'R .*'")
+            shown = [l for l in open(f"{SHOTS}/speed/microman.log").read()[at:].splitlines() if "pictures/s" in l]
+            inside = v.run("cd /tmp; DISPLAY=:0 ffmpeg -y -loglevel error -f x11grab -i :0 -frames:v 1 -vf scale=900:-1 -q:v 4 a.jpg; base64 -w0 a.jpg")
+            open(f"{SHOTS}/speed/inside-{wide}x{high}.jpg", "wb").write(base64.b64decode(inside)), w.shot(f"{wide}x{high}")
+            seen = Image.open(f"{SHOTS}/speed/{wide}x{high}.png").convert("L")
+            check(f"the window shows the video at {wide}x{high}", max(seen.crop((wide // 4, high // 3, wide * 3 // 4, high * 2 // 3)).getdata()) > 100)
+            print(f"window {wide}x{high} {flags}: {title}\n   window shows: {shown[-3:]}\n   {load}", flush=True)
+        w.shot("end"), print(v.run("DISPLAY=:0 glxinfo -B 2>/dev/null | grep -i 'renderer\\|accel'; grep -i 'gpu\\|gl' /tmp/chr.log | head -5; cat /etc/chromium.d/* | grep -v '^#'; DISPLAY=:0 glxinfo -B | grep -i version"))
+    finally:
+        w.close(), v.p.kill(), v.p.wait(), clear(data)
+
+
+def power():
+    """Reboot, Shut down and Eject, in a system from an ISO file."""
+    data = tempfile.mkdtemp(prefix="mm-")
+    os.makedirs(data + "/VMs/Toy")
+    subprocess.run([test_system() + "/engine-test/bin/qemu-img.exe", "create", "-q", "-f", "qcow2", data + "/VMs/Toy/disk.qcow2", "1100M"], check=True)
+    vm = {"name": "Toy", "cpus": 2, "memory": 512, "system": "iso", "desktop": "installer", "os": "apt", "virtio": True, "dvd": ROOT + "/build/toy.iso", "disk": "1100 MB", "networks": ["limited"]}
+    json.dump({"synced": [], "first": [], "vm": vm}, open(data + "/VMs/Toy/vm.json", "w"))
+    w = Window(data=data, shots="power")
+    gone = lambda: until(lambda: not glob.glob(w.data + "/run/*/vm.sock"), 40)
+    said = lambda: open(w.folder("Toy") + "/logs/console.log", "rb").read().decode(errors="replace")
+    try:
+        w.row(0), w.click("Start", wait=300)
+        check("a system from an ISO file runs", until(lambda: os.path.exists(w.folder("Toy") + "/logs/console.log") and "TOY ready" in said(), 90))
+        toy = w.inside("Toy")
+        until(lambda: toy.status.get("agent"), 20), w.do("wait 1500"), w.shot("toy")
+        w.click("Eject the DVD of Toy", wait=1500), w.shot("ejected")
+        check("the DVD is ejected with one click", w.saved("Toy")["vm"]["dvd"] == "" and until(lambda: "dvd sr0 empty" in said(), 15) and not w.has("Eject the DVD of Toy"))
+        w.click("Reboot", wait=300)
+        check("Reboot goes through the guest agent, and it starts from its disk", until(lambda: "runs from the disk" in said() and "TOY ready" in said(), 90), said()[-300:])
+        until(lambda: toy.status.get("agent"), 20), w.do("wait 1200"), w.click("Shut down")
+        check("Shut down too, and it stays off", gone())
+    finally:
+        w.end(), clear(data)
+
+
+def reboot():
+    """The same buttons in a new Debian VM."""
+    w = Window(shots="reboot")
+    data = w.data
+    gone = lambda: until(lambda: not glob.glob(data + "/run/*/vm.sock"), 40)
+    try:
+        w.do('click label:"New VM" nth=1', "wait 600", 'click label:"Name of the new VM"', 'type "Box"', "wait 300"), w.click("Create VM", wait=1500)
+        until(lambda: os.path.exists(w.folder("Box") + "/vm.json")), w.do("wait 800"), w.click("Start", wait=300)
+        w.known = {}
+        vm = w.inside("Box").until("running", 150)
+        boot = lambda: vm.run("cat /proc/sys/kernel/random/boot_id")
+        first = boot()
+        def again():
+            until(lambda: vm.status.get("state") != "running", 30), vm.until("running", 90)
+            return boot()
+        w.do("wait 1200"), w.click("Reboot", wait=700), w.shot("rebooting")
+        second = again()
+        check("Debian reboots", second != first, (first, second))
+        w.do("wait 1200"), w.click("Reset", wait=600), w.shot("reset")
+        check("Reset asks first", boot() == second), w.sure("Reset", 500)
+        third = again()
+        check("and starts it again at once", third != second, third)
+        w.click("Go to Workspace", wait=1000), w.click("Power of Box", wait=500), w.shot("menu"), w.click("Power off", wait=600), w.sure("Power off", 500)
+        check("Power off ends it", gone())
+    finally:
+        w.end(), clear(data)
+
+
 def rdp():
     """Remote desktops, with the test server of the library: certificate, login, tile, input, passkey question, end."""
     exe = max(glob.glob(ROOT + "/build/rdp-target/debug/deps/passkeys-*.exe"), key=os.path.getmtime)
@@ -868,9 +1319,9 @@ def rdp():
         server.stdin.write("passkey\n"), server.stdin.flush()
         check("and the next is refused without a question", until(lambda: len([l for l in lines if l.startswith("answer")]) > n, 10) and not w.has("Continue"))
         w.click("Go to Workspace", "Pop out Office PC", wait=1500), w.shot("popped")
-        check("it has a window of its own", w.has("Office PC: own window"))
+        check("it has a window of its own", len(w.do("windows")["windows"]) == 2 and not w.has("Pop out Office PC"))
         server.stdin.write("end\n"), server.stdin.flush()
-        check("when the server ends it, the tile goes", until(lambda: not w.has("Office PC: own window"), 10)), w.click("Go to Office PC"), w.shot("ended")
+        check("when the server ends it, the tile goes", until(lambda: len(w.do("windows")["windows"]) == 1, 10)), w.click("Go to Office PC"), w.shot("ended")
     finally:
         server.kill(), files.kill(), w.close(), clear(w.data), shutil.rmtree(home)
         print("   the server:", "".join(lines)[-1500:])
@@ -962,7 +1413,7 @@ def programs():
         check("a key does not answer by accident", not early, got)
         return asked and bool(got) and got[0]
     try:
-        w.do('click label:"New VM" nth=1', "wait 600"), w.click("System"), w.do('click label:"Optional, such as PAW contoso"', 'type "Robot"', "wait 300"), w.click("Create VM", wait=1500)
+        w.do('click label:"New VM" nth=1', "wait 600"), w.click("System"), w.do('click label:"Name of the new VM"', 'type "Robot"', "wait 300"), w.click("Create VM", wait=1500)
         until(lambda: os.path.exists(w.folder("Robot") + "/vm.json"))
         w.click("Go to Program access", wait=500), w.shot("off")
         try:
@@ -1086,7 +1537,7 @@ def activity():
         w.click("Alerts", wait=400), w.shot("alerts"), w.click("Show in log", wait=600), w.shot("found"), w.click("Log"), w.do("key ctrl-a"), w.shot("log")
         check("the page shows", w.has("Export log"))
     finally:
-        w.close(), clear(data)
+        w.end(), clear(data)
 
 
 def templates():
@@ -1146,7 +1597,7 @@ def login():
         check("an adapter's addresses can be changed", got == [("10.0.5.20/24", "fd12::20/64"), ("10.0.7.30/24", "fd13::30/64")], got)
         before = s["secret"]
         w.click("Go to Overview", f"Go to {name}", "Login and setup", wait=700)  # to the top again
-        typed("User name in the VM", "bob"), typed("cloud-init user-data", "#cloud-config"), w.shot("changed"), w.click("Save", wait=800)
+        typed("User name in the VM", "bob"), w.do("scroll 700 500 0 -2600", "wait 400"), typed("cloud-init user-data", "#cloud-config"), w.shot("changed"), w.click("Save", wait=800)
         s = w.saved(name)
         check("changes are kept", (s["vm"]["user"], s["vm"]["cloud_init"], s["secret"]) == ("bob", "#cloud-config\n", before), s["vm"])
         w.shot("saved")
@@ -1286,10 +1737,10 @@ def chooser():
         search("tool 30"), w.shot("search")
         check("the search finds one far down", w.has("App Tool 300") and not w.has("App 1Password"))
         w.do("key down", "key down", "key enter", "wait 300"), w.shot("keys")
-        check("the arrow keys and Enter choose", w.has("Undo Tool 301") or w.has("Undo Tool 302"))
+        check("the arrow keys and Enter choose", w.has("To install Tool 301") or w.has("To install Tool 302"))
         search("office"), w.shot("office")
         w.click("App LibreOffice"), search("fortic"), w.click("App FortiClient 7.4", "About FortiClient 7.4"), w.shot("about")
-        check("two that exclude each other are swapped", w.has("Undo FortiClient") and w.has("Undo FortiClient 7.4"))
+        check("two that exclude each other are swapped", w.has("To remove FortiClient") and w.has("To install FortiClient 7.4"))
         check("the details show beside the list", w.has("Close the details"))
         w.click("Close the details"), w.do('click label:"Search apps, packages or sources"', "key ctrl-a", "key backspace", "wait 300")
         w.click("Category Science"), w.shot("category")
@@ -1303,7 +1754,7 @@ def chooser():
         check("it turns on 3D for the VM", w.saved("Many")["vulkan"] is True)
         w.click("App Windows apps and games (Proton)", wait=300)
         w.do('click label:"Search apps, packages or sources"', "key ctrl-a", "key backspace", "wait 300"), w.click("Changes 4")
-        w.click("Undo LibreOffice"), check("one of them can be undone", not w.has("App LibreOffice"))
+        check("the list says what happens to each", w.has("To remove LibreOffice")), w.click("App LibreOffice"), check("one of them can be undone", not w.has("App LibreOffice"))
         w.click("Apply", wait=700), w.shot("applied")
         now = apps()
         check("Apply keeps the choice", "libreoffice" in now and "forticlient-7-4" in now and "forticlient" not in now and len(now) == 4, now)
@@ -1312,7 +1763,7 @@ def chooser():
         w.shot("scrolled")
         check("the list scrolls to its later apps", not w.has("App 1Password"))
     finally:
-        w.close(), clear(data)
+        w.end(), clear(data)
 
 
 def windows():
@@ -1325,16 +1776,18 @@ def windows():
     w = Window(data=data, shots="windows")
     try:
         w.row(0), w.click("After install", wait=700), w.shot("page")
-        check("apps can be picked", w.has("App Godot") and w.has("App GitHub CLI") and not w.has("App ArtCraft launcher"))
-        w.click("App Godot", "App GitHub CLI", wait=500), w.do("scroll 800 300 0 -900", "wait 400"), w.shot("picked")
-        check("the command shows", w.has("winget install --exact GodotEngine.GodotEngine GitHub.cli") or w.has("Copy the winget command"))
+        look = lambda word: w.do('click label:"Search apps, packages or sources"', "key ctrl-a", f'type "{word}"', "wait 400")
+        there = lambda word, app: (look(word), w.has(app))[1]
+        check("apps can be picked", there("godot", "App Godot") and there("netbird", "App NetBird") and there("gitea", "App Gitea CLI") and not there("artcraft", "App ArtCraft launcher"))
+        look("godot"), w.click("App Godot", wait=300), look("github cli"), w.click("App GitHub CLI", wait=500), w.do("scroll 800 300 0 -900", "wait 400"), w.shot("picked")
+        check("the command shows", w.has("winget install --exact GodotEngine.GodotEngine GitHub.cli") or w.has("Copy the install command"))
         w.click("Install the apps in the VM", "Type it in the VM", wait=500)
         check("a VM that is off is not started", not os.path.exists(data + "/VMs/Win/logs/vm.log"))
-        w.do("scroll 800 300 0 -900", "wait 300"), w.click("Undo Godot", "Undo GitHub CLI", wait=500)
-        check("and it goes with the last app", not w.has("Copy the winget command"))
+        w.do("scroll 800 300 0 900", "wait 300"), w.click("App GitHub CLI", wait=300), look("godot"), w.click("App Godot", wait=500)
+        check("and it goes with the last app", not w.has("Copy the install command"))
         w.click("Go to Apps", wait=600), w.do('click label:"Search apps, packages or sources"', 'type "godot"', "wait 400"), w.click("App Godot", wait=600), w.shot("app")
     finally:
-        w.close(), clear(data)
+        w.end(), clear(data)
 
 
 def two():
@@ -1380,7 +1833,7 @@ def two():
         [v.stop() for v in vms.values()], clear(data)
 
 
-PARTS = {"chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
+PARTS = {"speed": speed, "dock": dock, "workspace": workspace, "power": power, "reboot": reboot, "reactos": reactos, "drives": drives, "live": live, "livepin": lambda: live(True), "debian": debian, "titlebar": titlebar, "chooser": chooser, "windows": windows, "update": update, "rdp": rdp, "programs": programs, "notes": notes, "isos": isos, "sizes": sizes, "two": two, "login": login, "templates": templates, "apps": apps, "activity": activity, "life": lambda: clear(life().data), "copies": copies, "tpm": tpm, "background": background, "files": files, "nets": nets, "shells": shells, "linux": linux, "first": first, "split": split, "ssh": ssh, "places": places, "full": full}
 
 if __name__ == "__main__":
     PARTS[sys.argv[1]]()

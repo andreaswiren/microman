@@ -9,7 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::live::Live;
+use crate::places::Moved;
 use crate::rdpview::tile_of;
+use crate::tree::{Side, Tree};
 use crate::{Microman, Page, header, icon, note, option};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,10 +22,22 @@ pub enum Layout {
     Main,
 }
 
+/// What is dragged into the workspace, and where it would land now.
+#[derive(Clone, PartialEq)]
+pub struct Drop {
+    what: String,
+    /// The tile below the mouse, or nothing in an empty workspace.
+    at: Option<String>,
+    side: Side,
+}
+
 /// What is on the Workspace page. A VM that is running and not listed here is shown.
 pub struct Tiles {
     pub layout: Layout,
     pub order: Vec<String>,
+    /// How the user laid them out by dragging, instead of `layout`.
+    pub own: Option<Tree>,
+    drop: Option<Drop>,
     pub hidden: Vec<String>,
     /// The tile the keyboard goes to.
     pub active: Option<String>,
@@ -32,12 +46,22 @@ pub struct Tiles {
     pub full: Option<String>,
     /// Percent, where the picture is not fitted to the tile.
     pub zoom: Vec<(String, u32)>,
+    /// Where the user chose the console (`true`) or the screen.
+    pub console: Vec<(String, bool)>,
 }
 
 impl Default for Tiles {
     fn default() -> Self {
-        Tiles { layout: Layout::Grid, order: vec![], hidden: vec![], active: None, popped: vec![], full: None, zoom: vec![] }
+        Tiles { layout: Layout::Grid, order: vec![], own: None, drop: None, hidden: vec![], active: None, popped: vec![], full: None, zoom: vec![], console: vec![] }
     }
+}
+
+/// The tiles as one of the ready arrangements.
+fn arranged(layout: Layout, names: &[String]) -> Option<Tree> {
+    let (across, groups) = arrange(layout, names);
+    let parts = groups.iter().enumerate().map(|(n, g)| Tree::Split { across: !across, id: n + 1, parts: g.iter().map(|n| Tree::tile(n)).collect() }).collect();
+    // This also takes away the splits with one part only.
+    Tree::Split { across, id: 0, parts }.only(&|_| true)
 }
 
 /// The tiles as columns of rows (`true`) or rows of columns (`false`).
@@ -58,14 +82,14 @@ fn arrange(layout: Layout, names: &[String]) -> (bool, Vec<Vec<String>>) {
     }
 }
 
-/// A tile being dragged.
+/// A tile being dragged: its name, and what the user calls it.
 #[derive(Clone)]
-struct Dragged(SharedString);
+struct Dragged(String, SharedString);
 
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        div().px_3().py_1().rounded(t.radius).bg(t.primary).text_color(t.primary_foreground).child(self.0.clone())
+        div().px_3().py_1().rounded(t.radius).bg(t.primary).text_color(t.primary_foreground).child(self.1.clone())
     }
 }
 
@@ -119,16 +143,165 @@ impl Microman {
     pub fn tiled(&self) -> Vec<String> {
         let shown = |n: &String| !self.tiles.hidden.contains(n) && !self.is_popped(n);
         let mut names: Vec<_> = self.with_screen().into_iter().filter(shown).collect();
-        names.sort_by_key(|n| self.tiles.order.iter().position(|o| o == n).unwrap_or(usize::MAX));
+        let own = self.tiles.own.as_ref().map(Tree::names);
+        let order = own.as_ref().unwrap_or(&self.tiles.order);
+        names.sort_by_key(|n| order.iter().position(|o| o == n).unwrap_or(usize::MAX));
         names
     }
 
-    fn swap_tiles(&mut self, a: &str, b: &str) {
-        let mut names = self.tiled();
-        let at = |n: &str| names.iter().position(|x| x == n);
-        if let (Some(a), Some(b)) = (at(a), at(b)) {
-            names.swap(a, b);
-            self.tiles.order = names;
+    /// The tiles as they lie. New ones come to the right of the user's own arrangement.
+    fn tile_tree(&self) -> Option<Tree> {
+        let names = self.tiled();
+        let Some(own) = &self.tiles.own else { return arranged(self.tiles.layout, &names) };
+        let there = own.names();
+        let old = own.only(&|n| names.iter().any(|x| x == n));
+        names.iter().filter(|n| !there.contains(n)).fold(old, |tree, n| Some(tree.map_or_else(|| Tree::tile(n), |t| t.beside(n))))
+    }
+
+    /// The tile of something on the left side: a VM or a remote desktop.
+    fn tile_for(&self, key: &str) -> Option<String> {
+        if let Some(name) = key.strip_prefix("vm:") {
+            return self.machines.iter().find(|m| m.vm.name == name && !m.vm.master).map(|m| m.vm.name.clone());
+        }
+        let id = key.strip_prefix("remote:")?;
+        self.settings.connections.iter().find(|c| c.id == id && c.kind == crate::ssh::Kind::Rdp).map(|c| tile_of(&c.id))
+    }
+
+    /// The mouse is over a tile, or an empty workspace, with something that can be put there.
+    fn dragged_over(&mut self, what: Option<String>, at: Option<&str>, bounds: Bounds<Pixels>, mouse: Point<Pixels>, cx: &mut Context<Self>) {
+        let here = self.tiles.drop.as_ref().is_some_and(|d| d.at.as_deref() == at);
+        let drop = match what {
+            Some(what) if bounds.contains(&mouse) => {
+                let far = mouse - bounds.origin;
+                let side = if at.is_some() { Side::at(far.x / bounds.size.width, far.y / bounds.size.height) } else { Side::Middle };
+                (at != Some(&what)).then(|| Drop { what, at: at.map(str::to_owned), side })
+            }
+            // Another tile says where it is now.
+            _ if !here => return,
+            _ => None,
+        };
+        if self.tiles.drop != drop {
+            self.tiles.drop = drop;
+            cx.notify();
+        }
+    }
+
+    /// Puts it where the marker is.
+    fn dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Drop { what, at, side }) = self.tiles.drop.take() else { return };
+        let mut tree = self.tile_tree();
+        let shown = tree.as_ref().is_some_and(|t| t.names().contains(&what));
+        match (&mut tree, at) {
+            (Some(tree), Some(at)) if shown && side == Side::Middle => tree.swap(&what, &at),
+            (Some(_), Some(at)) => {
+                let mut rest = tree.and_then(|t| t.only(&|n| n != what));
+                if let Some(rest) = &mut rest {
+                    rest.put(&what, &at, side);
+                }
+                if side == Side::Middle {
+                    self.tiles.hidden.push(at);
+                }
+                tree = rest;
+            }
+            _ => tree = Some(Tree::tile(&what)),
+        }
+        self.tiles.own = tree;
+        self.bring(&what, window, cx);
+    }
+
+    /// Makes sure that something has a tile: opens it, starts it, or takes it out of its window.
+    fn bring(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.tiles.hidden.retain(|n| n != name);
+        (self.tiles.full, self.tiles.active) = (None, Some(name.to_owned()));
+        if let Some(at) = self.tiles.popped.iter().position(|(n, _)| n == name) {
+            let (_, window) = self.tiles.popped.remove(at);
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+        if !self.with_screen().iter().any(|n| n == name) {
+            match name.strip_prefix(crate::rdpview::TILE) {
+                Some(id) => self.connect_remote(&id.to_owned(), window, cx),
+                None => self.start(name, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Show in the workspace", for those who do not drag.
+    pub fn add_tile(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring(name, window, cx);
+        self.go(Page::Workspace, cx);
+    }
+
+    /// Where the dragged thing would land, over the tile below the mouse.
+    fn drop_marker(&self, at: Option<&str>, cx: &App) -> Option<Div> {
+        let drop = self.tiles.drop.as_ref().filter(|d| d.at.as_deref() == at && cx.has_active_drag())?;
+        let t = cx.theme();
+        let (what, shown) = (self.title(&drop.what), self.tiled().contains(&drop.what));
+        let starts = !self.with_screen().contains(&drop.what);
+        let near = at.map(|n| self.title(n)).unwrap_or_default();
+        let text = match drop.side {
+            _ if at.is_none() => format!("Show {what} here"),
+            Side::Left => format!("{what} left of {near}"),
+            Side::Right => format!("{what} right of {near}"),
+            Side::Above => format!("{what} above {near}"),
+            Side::Below => format!("{what} below {near}"),
+            Side::Middle if shown => format!("{what} and {near} change places"),
+            Side::Middle => format!("{what} instead of {near}"),
+        };
+        let text = if starts { format!("Start: {text}") } else { text };
+        let half = relative(0.5);
+        let marker = v_flex()
+            .absolute()
+            .items_center()
+            .justify_center()
+            .p_2()
+            .border_2()
+            .border_color(t.primary)
+            .rounded(t.radius)
+            .bg(t.primary.opacity(0.3))
+            .children(crate::seen(format!("Drop: {text}")))
+            .child(div().max_w_full().px_3().py_1p5().rounded(t.radius).bg(t.primary).text_color(t.primary_foreground).text_sm().text_center().child(text));
+        let marker = match drop.side {
+            Side::Left => marker.left_0().top_0().bottom_0().w(half),
+            Side::Right => marker.right_0().top_0().bottom_0().w(half),
+            Side::Above => marker.left_0().right_0().top_0().h(half),
+            Side::Below => marker.left_0().right_0().bottom_0().h(half),
+            Side::Middle => marker.inset_0(),
+        };
+        // Nothing below it may show through as a target of its own.
+        Some(div().absolute().inset_0().child(marker))
+    }
+
+    /// Makes a tile, or the empty workspace, a place to drop on.
+    fn drop_place(&self, d: Stateful<Div>, at: Option<String>, cx: &Context<Self>) -> Stateful<Div> {
+        let (one, two) = (at.clone(), at);
+        d.on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Dragged>, _, cx| {
+            let what = Some(e.drag(cx).0.clone());
+            this.dragged_over(what, one.as_deref(), e.bounds, e.event.position, cx);
+        }))
+        .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Moved>, _, cx| {
+            let what = this.tile_for(&e.drag(cx).key.clone());
+            this.dragged_over(what, two.as_deref(), e.bounds, e.event.position, cx);
+        }))
+        .on_drop(cx.listener(|this, _: &Dragged, window, cx| this.dropped(window, cx)))
+        .on_drop(cx.listener(|this, _: &Moved, window, cx| this.dropped(window, cx)))
+    }
+
+    /// One part of the arrangement, with lines to drag between its parts.
+    fn part(&self, tree: &Tree, names: &[String], roomy: bool, kind: &str, cx: &mut Context<Self>) -> AnyElement {
+        match tree {
+            Tree::Tile(n) => {
+                let number = names.iter().position(|x| x == n).unwrap_or(0) + 1;
+                self.tile(number, n, roomy, cx)
+            }
+            Tree::Split { across, id, parts } => {
+                // The sizes belong to one arrangement, so each arrangement has its own name.
+                let id = SharedString::from(format!("{kind}-{across}-{id}-{}", parts.len()));
+                let panels: Vec<_> = parts.iter().map(|p| resizable_panel().child(self.part(p, names, roomy, kind, cx))).collect();
+                if *across { h_resizable(id) } else { v_resizable(id) }.children(panels).into_any_element()
+            }
         }
     }
 
@@ -249,10 +422,54 @@ impl Microman {
         }
     }
 
+    /// What a VM says on its console, if that shows and not its screen: while
+    /// it starts, or when the user asks for it.
+    fn console(&self, name: &str) -> Option<&Entity<crate::term::Terminal>> {
+        let m = self.machines.iter().find(|m| m.vm.name == name && m.running)?;
+        let chosen = self.tiles.console.iter().find(|(n, _)| n == name).map(|(_, on)| *on);
+        m.console.as_ref().filter(|_| chosen.unwrap_or(m.saved.headless || m.status.state == crate::runner::State::Starting))
+    }
+
+    pub fn show_console(&mut self, name: &str, on: bool, cx: &mut Context<Self>) {
+        self.tiles.console.retain(|(n, _)| n != name);
+        self.tiles.console.push((name.to_owned(), on));
+        cx.notify();
+    }
+
+    /// The console, and above it what the VM does.
+    fn console_view(&self, name: &str, console: &Entity<crate::term::Terminal>, app: &Entity<Self>, cx: &App) -> Div {
+        let t = cx.theme();
+        let state = self.machines.iter().find(|m| m.vm.name == name);
+        let starting = state.is_some_and(|m| m.status.state == crate::runner::State::Starting);
+        let (app, vm) = (app.clone(), name.to_owned());
+        v_flex()
+            .size_full()
+            .bg(crate::termtheme::palette(cx).back)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .bg(t.muted)
+                    .text_sm()
+                    .text_color(t.foreground)
+                    .when(starting, |d| d.child(spinner::Spinner::new()))
+                    .child(div().flex_1().min_w_0().truncate().child(format!("{}. This is its serial console.", state.map(|m| m.state()).unwrap_or_default())))
+                    .child(Button::new(SharedString::from(format!("to-screen-{name}"))).label("Show the screen").xsmall().accessibility_label(format!("Show the screen of {name}")).on_click(move |_, _, cx| {
+                        app.update(cx, |this, cx| this.show_console(&vm, false, cx));
+                    })),
+            )
+            .child(div().flex_1().min_h_0().p_2().child(console.clone()))
+    }
+
     /// The VM's picture, in the middle of the space there is.
     fn screen(&self, name: &str, app: &Entity<Self>, cx: &App) -> Div {
         if self.locked(name) {
             return self.lock_screen(app, name, cx);
+        }
+        if let Some(console) = self.console(name) {
+            return self.console_view(name, console, app, cx);
         }
         let zoom = self.zoom(name);
         let picture = match self.live(name) {
@@ -272,7 +489,7 @@ impl Microman {
         let zoom = self.zoom(name);
         let title = SharedString::from(self.title(name));
         let named = || name.to_owned();
-        let (click, dropped, out, hide, fill, screen) = (named(), named(), named(), named(), named(), named());
+        let (click, out, hide, fill, screen) = (named(), named(), named(), named(), named());
         let (less, fit, more) = (named(), named(), named());
         let locked = self.locked(name);
         let live = self.live(name).filter(|_| !locked).cloned();
@@ -288,7 +505,7 @@ impl Microman {
             })
         };
         let hint = match keyboard {
-            _ if locked => None,
+            _ if locked || self.console(name).is_some() => None,
             Some(true) => None,
             Some(false) => Some("Click to use keyboard and mouse. Ctrl+Alt lets go."),
             None => None,
@@ -303,7 +520,7 @@ impl Microman {
             .border_color(if active { t.primary } else { t.muted })
             .bg(if active { t.list_active } else { t.muted })
             .cursor_grab()
-            .on_drag(Dragged(title.clone()), |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag(Dragged(named(), title.clone()), |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .child(icon("grip-vertical").size_4().text_color(t.muted_foreground))
             .child(
                 h_flex()
@@ -339,6 +556,16 @@ impl Microman {
                         cx.notify();
                     },
                 )))
+            })
+            .when(!locked && self.machines.iter().any(|m| m.vm.name == name && m.console.is_some()), |d| {
+                let (vm, on) = (named(), self.console(name).is_some());
+                let (about, label) = if on { ("Show the screen", format!("Screen of {title}")) } else { ("Show the serial console", format!("Console of {title}")) };
+                d.child(tool(format!("console-{name}"), if on { "monitor" } else { "square-terminal" }, about, label).on_click(cx.listener(move |this, _, _, cx| this.show_console(&vm, !on, cx))))
+            })
+            .when(!locked, |d| d.children(self.eject_button(name, "tile", cx)))
+            .when(!locked && self.machines.iter().any(|m| m.vm.name == name && m.running), |d| {
+                let (app, vm) = (cx.entity(), named());
+                d.child(tool(format!("power-{name}"), "power", "Shut down, reboot or reset", format!("Power of {title}")).dropdown_menu(move |menu, _, _| crate::power::items(menu, &app, &vm)))
             })
             .child(
                 tool(format!("keys-{name}"), "keyboard", "Send keys", format!("Send keys to {title}")).dropdown_menu(keys),
@@ -377,15 +604,9 @@ impl Microman {
                     }),
                 ),
             );
-        v_flex()
-            .id(SharedString::from(format!("tile-{name}")))
-            .size_full()
-            .overflow_hidden()
-            .drag_over::<Dragged>(|d, _, _, cx| d.opacity(0.7).bg(cx.theme().primary))
-            .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
-                this.swap_tiles(&dragged.0, &dropped);
-                cx.notify();
-            }))
+        let tile = v_flex().id(SharedString::from(format!("tile-{name}"))).relative().size_full().overflow_hidden();
+        self.drop_place(tile, Some(named()), cx)
+            .children(crate::seen(format!("Tile {title}")))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tiles.active = Some(click.clone());
                 cx.notify();
@@ -405,6 +626,7 @@ impl Microman {
                     ),
                 )
             }))
+            .children(self.drop_marker(Some(name), cx))
             .into_any_element()
     }
 
@@ -418,61 +640,32 @@ impl Microman {
             ("One large", Layout::Main),
         ]
         .map(|(name, layout)| {
-            option(name, &t, self.tiles.layout == layout).text_sm().on_click(cx.listener(move |this, _, _, cx| {
-                this.tiles.layout = layout;
+            option(name, &t, self.tiles.own.is_none() && self.tiles.layout == layout).text_sm().on_click(cx.listener(move |this, _, _, cx| {
+                this.tiles.order = this.tiled();
+                (this.tiles.layout, this.tiles.own) = (layout, None);
                 cx.notify();
             }))
         });
-        let running = self.with_screen();
-        let away = running.iter().filter(|n| !names.contains(n)).map(|name| {
-            let popped = self.is_popped(name);
-            let title = self.title(name);
-            let label = if popped { format!("{title}: own window") } else { format!("Show {title}") };
-            let name = name.clone();
-            Button::new(SharedString::from(label.clone())).label(label).small().on_click(cx.listener(move |this, _, _, cx| {
-                if popped {
-                    this.pop_out(name.clone(), cx);
-                } else {
-                    this.tiles.hidden.retain(|n| *n != name);
-                    cx.notify();
-                }
-            }))
-        });
-        let away: Vec<_> = away.collect();
-
+        let mut tree = self.tile_tree();
         if let Some(full) = self.tiles.full.as_ref().filter(|f| names.contains(f)) {
             names = vec![full.clone()];
+            tree = Some(Tree::tile(full));
         }
-        let (columns, groups) = arrange(self.tiles.layout, &names);
-        // The sizes belong to one arrangement, so each arrangement has its own id.
-        let id = format!("{:?}-{}", self.tiles.layout, names.len());
-        let across = if columns { groups.len() } else { groups.iter().map(Vec::len).max().unwrap_or(1) };
-        let number = |n: &String| names.iter().position(|x| x == n).unwrap_or(0) + 1;
-        let panels: Vec<_> = groups
-            .iter()
-            .enumerate()
-            .map(|(g, group)| {
-                let tiles: Vec<_> = group.iter().map(|n| resizable_panel().child(self.tile(number(n), n, across <= 2, cx))).collect();
-                let inner = SharedString::from(format!("{id}-{g}"));
-                let inner = if columns { v_resizable(inner) } else { h_resizable(inner) };
-                resizable_panel().child(inner.children(tiles))
-            })
-            .collect();
-        let outer = SharedString::from(id);
-        let outer = if columns { h_resizable(outer) } else { v_resizable(outer) };
+        let hint = "Drag a VM or a remote desktop from the left side to here || Drop it on a screen to put it beside, above or below that one, or in the middle to take its place.";
+        let kind = if self.tiles.own.is_some() { "own".to_owned() } else { format!("{:?}-{}", self.tiles.layout, names.len()) };
+        let place = div().id("tiles").relative().flex_1().min_h_0().border_t_1().border_color(t.border);
+        let place = match tree {
+            Some(tree) => {
+                let roomy = tree.across() <= 2;
+                place.child(self.part(&tree, &names, roomy, &kind, cx))
+            }
+            None => self.drop_place(place, None, cx).child(v_flex().size_full().items_center().justify_center().child(note(hint.into(), &t))).children(self.drop_marker(None, cx)),
+        };
 
         v_flex()
             .size_full()
             .child(header("Workspace".into(), h_flex().gap_1().children(layouts)))
-            .when(!away.is_empty(), |d| d.child(h_flex().px_6().pb_3().gap_2().flex_wrap().children(away)))
-            .child(div().flex_1().min_h_0().border_t_1().border_color(t.border).map(|d| {
-                if names.is_empty() {
-                    let text = if running.is_empty() { "No VM is running." } else { "No screens here right now." };
-                    d.child(div().p_6().child(note(text.into(), &t)))
-                } else {
-                    d.child(outer.children(panels))
-                }
-            }))
+            .child(place)
             .into_any_element()
     }
 }
@@ -593,15 +786,15 @@ impl Render for PopOut {
                         h_flex()
                             .gap_3()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
-                            .child(Button::new("return").label("Put back").small().on_click(cx.listener(|this, _, window, cx| this.put_back(window, cx))))
-                            .child(
+                            .child(div().occlude().child(Button::new("return").label("Put back").small().on_click(cx.listener(|this, _, window, cx| this.put_back(window, cx)))))
+                            .child(div().occlude().child(
                                 Button::new("fullscreen")
                                     .label("Fullscreen")
                                     .icon(icon("fullscreen"))
                                     .small()
                                     .tooltip("Ctrl+Alt+Enter")
                                     .on_click(cx.listener(|this, _, window, cx| this.toggle(false, window, cx))),
-                            ),
+                            )),
                     ),
                 )
             })

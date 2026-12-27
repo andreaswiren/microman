@@ -1,5 +1,45 @@
 # Changes
 
+## Next
+
+- New apps: NetBird, Gitea CLI (`gt`) and GitHub Copilot CLI, for Linux and Windows VMs.
+- What you pick shows in the list of apps itself, as **To install** or **To remove**. The row of
+  names below the list is gone.
+- Making a system shows the step, the percentage, the time left and all output.
+- A VM that starts shows its console, and a VM without a desktop can be used through it.
+- Drag VMs and remote desktops from the left side into the workspace. A marker shows where they
+  land: beside, above, below or instead of another one.
+- Buttons for Reboot, Reset and Power off, and one to eject the DVD.
+- More hard drives for a VM. Backups and encryption include them.
+- A running Debian or Alpine VM can be given more or fewer processors, and more memory.
+- Disks can be made larger, and drives added and removed, while the VM runs. The ready-made systems
+  use the new space by themselves. New Debian systems are on LVM.
+- VMs can be renamed. The name of a new VM shows at every step, apart from the user name in it.
+- A status bar with the processors, memory and disk of the PC, and the button for the terminals.
+- Offers to install the Linux for terminals at each start, until you hide it.
+- The recovery key can be copied, and its file is named after the app, the date and the time.
+- Edit buttons on a VM's page lead to its hardware, and the lists on it line up.
+- The terminals can be docked at the bottom, top, left or right, and PowerShell has its own button.
+- PowerShell for Linux and Windows VMs is now the latest version, not the long-term one.
+- The Debian desktop has a softer look with round corners, and window frames that fit it. VMs you
+  already have get it at their next start. For round corners on windows there, add the app
+  **Round corners**.
+- Debian's start menu has its folders on the left. The logo, settings and power buttons below them
+  are gone. **Leave** and **Settings** are in the list of folders.
+- "Make anew" is now called **Rebuild**.
+
+### Fixed
+
+- Video in a large window or in fullscreen was jerky: at 5120 x 2160, 14 of 30 pictures a second were
+  dropped, and now none to two. Chromium in a VM drew with the processor, because the VM's graphics
+  offered too old an OpenGL. They now have OpenGL ES 3.0. The window also takes the VM's picture
+  straight from the graphics card.
+- ReactOS had no mouse and no network.
+- Shut down did nothing in the Linux VM for terminals.
+- The buttons at the top left did nothing when clicked.
+- "Access denied" when the Linux for terminals was installed while Debian was being made.
+- Changes to our own programs in a VM could be too large to send, so nothing was set up in it.
+
 ## 0.1.0 (2026-12-27)
 
 The first release.

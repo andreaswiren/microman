@@ -12,7 +12,7 @@ macro_rules! logos {
 
 /// See assets/apps/README.md.
 const LOGOS: &[(&str, &[u8])] = logos!("googlechrome" "visualstudiocode" "claude" "openai" "fortinet" "nodedotjs" "rust"
-    "firefoxbrowser" "libreoffice" "github" "openvpn" "wireguard" "filezilla" "keepassxc" "1password" "powershell" "ansible"
+    "firefoxbrowser" "libreoffice" "github" "githubcopilot" "gitea" "openvpn" "wireguard" "filezilla" "keepassxc" "1password" "powershell" "ansible"
     "wireshark" "thunderbird" "debian" "ubuntu" "fedora" "archlinux" "zorin" "windows");
 
 pub struct Icons;

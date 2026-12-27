@@ -1,0 +1,121 @@
+#!/bin/sh
+# Makes the desktop's theme: LXQt's own dark theme in Microman's colours, dark
+# grey with light green, and with round corners, and window frames that fit. Used when a system is built
+# (with its folder as argument) and when a VM gets a newer version of this file.
+set -eu
+FROM=${1:-}/usr/share/lxqt/themes/dark TO=${1:-}/usr/share/lxqt/themes/microman
+[ -d "$FROM" ] || exit 0
+mkdir -p "$TO"
+cp -r -n "$FROM/." "$TO/" 2>/dev/null || true
+for file in "$FROM"/*.qss; do
+  sed -E \
+    -e 's/rgba\(0, 0, 0, (50|80)%\)/#242627/g; s/background: black/background: #242627/g; s/#3c3c3c/#3a3d3e/g; s/1px solid grey/1px solid #3a3d3e/g' \
+    -e 's/#(640b0c|810b0f|50080a|780d0f|880c10)/#35523d/gI; s/#(870e10|960d12|500709|960f11)/#304036/gI; s/#(d21518|c94c21)/#8fe3a1/gI' \
+    "$file" > "$TO/${file##*/}.new"
+done
+
+menus='
+QMenu { background: #242627; color: #e6e8e8; border: 1px solid #3a3d3e; border-radius: 10px; padding: 6px; }
+QMenu::item, QMenu::item:selected { border: none; border-radius: 6px; margin: 1px 0; padding: 6px 28px 6px 12px; }
+QMenu::item { background: transparent; color: #e6e8e8; }
+QMenu::item:selected { background: #35523d; color: #ffffff; }
+QMenu::item:disabled { color: #7d8283; }
+QMenu::icon { border: none; padding-left: 8px; }
+QMenu::separator { height: 1px; background: #3a3d3e; margin: 5px 8px; }
+QToolTip { background: #2e3132; color: #e6e8e8; border: 1px solid #3a3d3e; padding: 4px 6px; }
+'
+cat >> "$TO/lxqt-panel.qss.new" <<Q
+$menus
+Plugin > QToolButton:hover, Plugin > QWidget > QToolButton:hover, LXQtPanelPlugin > QToolButton:hover,
+#QuickLaunch QToolButton:hover, #TaskBar QToolButton:hover { background: #3a3d3e; border: 1px solid transparent; border-radius: 7px; }
+#TaskBar QToolButton { border: 1px solid transparent; border-radius: 7px; padding: 2px 6px; }
+#TaskBar QToolButton:on { background: #35523d; border: 1px solid transparent; border-radius: 7px; }
+#TaskBar LXQtGroupPopup { background: #242627; border: 1px solid #3a3d3e; border-radius: 10px; }
+
+/* The start menu: a search box, the folders and what is in them. */
+LXQtFancyMenuWindow { background: #242627; border: 1px solid #3a3d3e; border-radius: 10px; }
+LXQtFancyMenuWindow > QToolButton { min-width: 0; max-width: 0; min-height: 0; max-height: 0; margin: 0; padding: 0; border: none; }
+LXQtFancyMenuWindow QLineEdit { background: #1d1f20; color: #e6e8e8; border: 1px solid #3a3d3e; border-radius: 8px; padding: 6px 10px; selection-background-color: #35523d; }
+LXQtFancyMenuWindow QLineEdit:focus { border: 1px solid #8fe3a1; }
+#FancyMenu #AppView, #FancyMenu #CategoryView { border: none; border-radius: 8px; padding: 4px; }
+#FancyMenu #AppView { background: #1d1f20; }
+#FancyMenu #CategoryView { background: transparent; }
+#FancyMenu QListView::item { border-radius: 6px; }
+#FancyMenu QListView::item:hover { background: #304036; }
+#FancyMenu QListView::item:selected { background: #8fe3a1; color: #15201a; }
+Q
+printf '%s' "$menus" >> "$TO/lxqt-runner.qss.new"
+cat >> "$TO/lxqt-runner.qss.new" <<'Q'
+#panel { background: #242627; border: 1px solid #3a3d3e; border-radius: 10px; }
+#commandEd { background: #1d1f20; border: 1px solid #3a3d3e; border-radius: 8px; }
+#commandList { border-radius: 8px; }
+#commandList::item { border-radius: 6px; }
+Q
+cat >> "$TO/lxqt-notificationd.qss.new" <<'Q'
+Notification { background: #242627; border: 1px solid #3a3d3e; border-radius: 10px; }
+#closeButton:hover { background: #3a3d3e; border: none; border-radius: 6px; }
+Q
+if grep -qiE '#(640b0c|810b0f|500709|870e10)' "$TO"/*.qss.new; then
+  echo "LXQt's theme has colours that are not known here" >&2
+  exit 1
+fi
+
+# The frames of the windows, by Openbox.
+FRAMES=${1:-}/usr/share/themes/microman/openbox-3
+mkdir -p "$FRAMES"
+cat > "$FRAMES/themerc.new" <<'Q'
+border.width: 1
+padding.width: 10
+padding.height: 7
+window.client.padding.width: 0
+window.client.padding.height: 0
+window.handle.width: 0
+window.active.border.color: #3a3d3e
+window.inactive.border.color: #303334
+window.active.title.separator.color: #242627
+window.inactive.title.separator.color: #242627
+window.active.title.bg: flat solid
+window.active.title.bg.color: #242627
+window.inactive.title.bg: flat solid
+window.inactive.title.bg.color: #242627
+window.label.text.justify: center
+window.*.label.bg: parentrelative
+window.active.label.text.color: #e6e8e8
+window.inactive.label.text.color: #7d8283
+window.*.button.*.bg: parentrelative
+window.active.button.*.unpressed.image.color: #c3c7c7
+window.inactive.button.*.unpressed.image.color: #7d8283
+window.*.button.*.hover.bg: flat solid
+window.*.button.*.hover.bg.color: #3a3d3e
+window.*.button.*.hover.image.color: #ffffff
+window.*.button.close.hover.bg.color: #b4413c
+window.*.button.*.pressed.bg: flat solid
+window.*.button.*.pressed.bg.color: #35523d
+window.*.button.*.pressed.image.color: #ffffff
+window.*.button.*.disabled.image.color: #4a4e4f
+menu.border.width: 1
+menu.border.color: #3a3d3e
+menu.items.bg: flat solid
+menu.items.bg.color: #242627
+menu.items.text.color: #e6e8e8
+menu.items.disabled.text.color: #7d8283
+menu.items.active.bg: flat solid
+menu.items.active.bg.color: #35523d
+menu.items.active.text.color: #ffffff
+menu.title.bg: flat solid
+menu.title.bg.color: #1d1f20
+menu.title.text.color: #e6e8e8
+menu.separator.color: #3a3d3e
+osd.border.width: 1
+osd.border.color: #3a3d3e
+osd.bg: flat solid
+osd.bg.color: #242627
+osd.label.bg: parentrelative
+osd.label.text.color: #e6e8e8
+osd.hilight.bg: flat solid
+osd.hilight.bg.color: #8fe3a1
+osd.unhilight.bg: flat solid
+osd.unhilight.bg.color: #3a3d3e
+Q
+mv "$FRAMES/themerc.new" "$FRAMES/themerc"
+for file in "$TO"/*.qss.new; do mv "$file" "${file%.new}"; done

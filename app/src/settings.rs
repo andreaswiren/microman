@@ -49,12 +49,16 @@ pub struct Settings {
     pub appearance: Appearance,
     /// The left side shows only icons.
     pub narrow: bool,
+    /// Do not offer the Linux for terminals when it is not there.
+    pub no_terminal_offer: bool,
     /// A name from THEMES, or "Custom".
     pub theme: String,
     pub custom: Pair,
     /// Colours of the terminals, from termtheme.rs, and the size of their letters.
     pub terminal_theme: String,
     pub terminal_size: u32,
+    /// The side of the page that the terminals fold in from.
+    pub terminal_dock: crate::terminals::Dock,
     /// Closing or minimising the window leaves the app in the tray.
     pub tray: bool,
     /// Without use of the PC, protected VMs are locked after this. 0 is never.
@@ -105,10 +109,12 @@ impl Default for Settings {
             template_folder: main.join("Templates"),
             appearance: Appearance::Dark,
             narrow: false,
+            no_terminal_offer: false,
             theme: THEMES[0].0.into(),
             custom: THEMES[0].1,
             terminal_theme: crate::termtheme::SAME.into(),
             terminal_size: crate::termtheme::SIZE,
+            terminal_dock: Default::default(),
             tray: true,
             lock_minutes: 15,
             network: "limited".into(),

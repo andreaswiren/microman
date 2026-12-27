@@ -170,17 +170,17 @@ def run(fast, secure=False):
         v.run("printf '#!/bin/sh\\nwhile [ $# -gt 1 ]; do shift; done; echo $1 > /tmp/asked; exit $(cat /tmp/code)\\n' > /bin/powershell.exe; chmod 755 /bin/powershell.exe; echo 0 > /tmp/code")
         was = v.saved()
         v.write({**was, "vm": {**was["vm"], "os": "windows"}})
-        v.ask("install", ids=["GodotEngine.GodotEngine", "Unity.UnityHub"])
+        v.ask("install", apps=["godot", "unity"])
         try:
-            v.ask("install", ids=["x & calc"]), check("only names of apps are installed", False)
+            v.ask("install", apps=["x & calc"]), check("only names of apps are installed", False)
         except RuntimeError as e:
             check("only names of apps are installed", "not names" in str(e), e)
         v.write(was)
         asked = base64.b64decode(v.run("cat /tmp/asked; echo 1 > /tmp/code")).decode("utf-16-le")
-        check("Windows is asked to install the apps", "winget install --exact GodotEngine.GodotEngine Unity.UnityHub'" in asked and "LogonType Interactive" in asked, asked)
+        check("Windows is asked to install the apps", "winget install --exact GodotEngine.GodotEngine Unity.UnityHub\"'" in asked and "LogonType Interactive" in asked, asked)
         v.write({**was, "vm": {**was["vm"], "os": "windows"}})
         try:
-            v.ask("install", ids=["Unity.UnityHub"]), check("a failure is told", False)
+            v.ask("install", apps=["unity"]), check("a failure is told", False)
         except RuntimeError as e:
             check("a failure is told", "Not installed" in str(e), e)
         v.write(was)

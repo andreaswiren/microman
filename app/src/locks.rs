@@ -90,6 +90,15 @@ impl Locks {
         }
     }
 
+    pub fn renamed(&mut self, old: &str, new: &str, folder: &Path) {
+        if let Some(entry) = self.entries.remove(old) {
+            self.entries.insert(new.to_owned(), Entry { folder: folder.to_owned(), ..entry });
+        }
+        if let Some(key) = self.open.remove(old) {
+            self.open.insert(new.to_owned(), key);
+        }
+    }
+
     fn vault(&self, vm: &str) -> Result<&Vault> {
         let entry = self.entries.get(vm).context("this VM is not protected any more")?;
         entry.vault.as_ref().map_err(|e| anyhow::anyhow!("the keys of {vm} cannot be read: {e}"))
@@ -109,6 +118,7 @@ impl Locks {
 /// The disk files that belong to a VM alone, what is below first.
 fn own_disks(folder: &Path, key: &Key) -> Result<Vec<PathBuf>> {
     let mut files = vec![folder.join("disk.qcow2")];
+    files.extend(crate::drives::files(folder));
     if let Ok(entries) = std::fs::read_dir(folder.join("snapshots")) {
         files.extend(entries.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "qcow2")));
     }

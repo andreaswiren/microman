@@ -2,5 +2,6 @@
 ::sysinit:/sbin/openrc boot
 ::wait:/sbin/openrc default
 tty1::respawn:/sbin/getty -n -l /usr/local/sbin/microman-login 38400 tty1
+ttyS0::respawn:/sbin/getty -n -L -l /usr/local/sbin/microman-login 115200 ttyS0 xterm-256color
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/sbin/openrc shutdown

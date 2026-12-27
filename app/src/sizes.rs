@@ -7,6 +7,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize as _, Deserializer, Serializer};
 
+use serde_json::json;
+
 use crate::template::Vm;
 use crate::{Microman, Page, named, store};
 
@@ -25,7 +27,7 @@ pub fn limits(system: &str) -> (u64, u64, u64) {
 
 /// 1 GB is 1024 MB, as Windows counts.
 const UNITS: [(&str, u64); 3] = [("MB", 1), ("GB", 1 << 10), ("TB", 1 << 20)];
-const NAMES: [&str; 2] = ["Memory", "Disk"];
+const NAMES: [&str; 3] = ["Memory", "Disk", "New drive"];
 
 /// MB in a text such as "1536", "1.5 GB" or "2TB". `unit` is for a bare number.
 pub fn read(text: &str, unit: u64) -> Result<u64, String> {
@@ -76,20 +78,22 @@ pub mod disk {
     }
 }
 
-/// The two fields. One set is enough, as only one VM's hardware shows at a time.
+/// The fields, the last for one more drive. One set is enough, as only one VM's hardware shows at a time.
 pub struct Form {
     /// The VM whose amounts are in the fields, "" for the new one.
     of: Option<String>,
-    fields: [Entity<InputState>; 2],
-    units: [u64; 2],
+    fields: [Entity<InputState>; 3],
+    units: [u64; 3],
     /// What the VM had when they were filled in.
     seen: [u64; 2],
+    /// The drive that is made larger with the last field.
+    pub drive: Option<u32>,
 }
 
 impl Form {
     pub fn new(window: &mut Window, cx: &mut Context<Microman>) -> (Self, Vec<Subscription>) {
-        let fields = [0, 1].map(|_| cx.new(|cx| InputState::new(window, cx)));
-        let follow = [0, 1].map(|n| {
+        let fields = ["", "", "64"].map(|n| cx.new(|cx| InputState::new(window, cx).default_value(n)));
+        let follow = [0, 1, 2].map(|n| {
             cx.subscribe(&fields[n], move |this: &mut Microman, _, e: &InputEvent, cx| {
                 match e {
                     InputEvent::PressEnter { .. } => this.save_size(n, cx),
@@ -99,7 +103,15 @@ impl Form {
                 cx.notify();
             })
         });
-        (Form { of: None, fields, units: [1024; 2], seen: [0; 2] }, follow.into())
+        (Form { of: None, fields, units: [1024; 3], seen: [0; 2], drive: None }, follow.into())
+    }
+
+    /// Opens the last field for a drive that exists, or for a new one.
+    pub fn grow(&mut self, drive: Option<(u32, u64)>, window: &mut Window, cx: &mut App) {
+        self.drive = drive.map(|d| d.0);
+        let (number, unit) = parts(drive.map_or(64 << 10, |d| d.1));
+        self.units[2] = unit;
+        self.fields[2].update(cx, |f, cx| f.set_value(number, window, cx));
     }
 
     fn put(&mut self, n: usize, mb: u64, window: &mut Window, cx: &mut App) {
@@ -151,6 +163,9 @@ impl Microman {
                 self.sizes.put(n, now, window, cx);
             }
         }
+        if self.sizes.of != name {
+            self.sizes.drive = None;
+        }
         self.sizes.of = name;
     }
 
@@ -158,6 +173,13 @@ impl Microman {
     pub fn typed_size(&self, n: usize, cx: &App) -> Result<u64, String> {
         let mb = read(&self.sizes.fields[n].read(cx).value(), self.sizes.units[n])?;
         let i = self.sized().ok_or("No VM")?;
+        if n == 2 {
+            return match mb {
+                0 => Err("At least 1 MB".into()),
+                m if m > 16 << 20 => Err(format!("At most {}", amount(16 << 20))),
+                m => Ok(m),
+            };
+        }
         let old = i.map(|i| [self.machines[i].vm.memory, self.machines[i].vm.disk][n]);
         if old == Some(mb) {
             return Ok(mb);
@@ -177,7 +199,7 @@ impl Microman {
 
     /// A new VM has at once what is typed.
     fn draft_size(&mut self, n: usize, cx: &mut Context<Self>) {
-        if self.sized() != Some(None) || self.sizes.of.as_deref() != Some("") {
+        if n == 2 || self.sized() != Some(None) || self.sizes.of.as_deref() != Some("") {
             return;
         }
         if let Ok(mb) = self.typed_size(n, cx) {
@@ -188,12 +210,16 @@ impl Microman {
 
     /// An existing one gets it when asked: a disk that has grown stays so.
     fn save_size(&mut self, n: usize, cx: &mut Context<Self>) {
-        let Some(Some(i)) = self.sized().filter(|_| self.sizes.of == self.sized_name()) else { return };
+        let Some(Some(i)) = self.sized().filter(|_| n < 2 && self.sizes.of == self.sized_name()) else { return };
         let m = &self.machines[i];
-        if m.running || m.vm.master || !m.busy.is_empty() || self.locked(&m.vm.name) {
+        if m.running && n == 0 && m.vm.is_iso() || m.vm.master || !m.busy.is_empty() || self.locked(&m.vm.name) {
             return;
         }
         if let Ok(mb) = self.typed_size(n, cx) {
+            if m.running && n == 1 {
+                let name = m.vm.name.clone();
+                return if mb > m.vm.disk { self.ask_vm(&name, json!({ "op": "grow", "drive": 0, "mb": mb }), cx) };
+            }
             *sizes(&mut self.machines[i].vm)[n] = mb;
             self.check(cx);
         }
@@ -211,7 +237,7 @@ impl Microman {
             }))
         });
         let units: Vec<_> = units.collect();
-        let changed = i.is_some_and(|i| typed != Ok([self.machines[i].vm.memory, self.machines[i].vm.disk][n]));
+        let changed = n < 2 && i.is_some_and(|i| typed != Ok([self.machines[i].vm.memory, self.machines[i].vm.disk][n]));
         let save = Button::new(("save-size", n))
             .label("Save")
             .primary()

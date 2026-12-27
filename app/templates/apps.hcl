@@ -241,6 +241,27 @@ app "gh" {
   packages = ["gh"]
 }
 
+app "copilot-cli" {
+  name     = "GitHub Copilot CLI"
+  icon     = "githubcopilot"
+  source   = "GitHub release, github/copilot-cli"
+  packages = []
+}
+
+app "gitea-cli" {
+  name     = "Gitea CLI"
+  icon     = "gitea"
+  source   = "Gitea release, gitea/cli"
+  packages = ["gitea-cli"]
+}
+
+app "netbird" {
+  name     = "NetBird"
+  icon     = "waypoints"
+  source   = "NetBird's apt repository"
+  packages = ["netbird", "netbird-ui"]
+}
+
 app "forticlient-7-4" {
   name     = "FortiClient 7.4"
   icon     = "fortinet"
@@ -291,10 +312,10 @@ app "1password" {
 }
 
 app "powershell" {
-  name     = "PowerShell LTS"
+  name     = "PowerShell"
   icon     = "powershell"
   source   = "The maker's apt repository, packages.microsoft.com"
-  packages = ["powershell-lts"]
+  packages = ["powershell"]
 }
 
 app "ansible" {
@@ -330,4 +351,11 @@ app "thunderbird" {
   icon     = "thunderbird"
   source   = "Debian"
   packages = ["thunderbird"]
+}
+
+app "picom" {
+  name     = "Round corners"
+  icon     = "layout-dashboard"
+  source   = "Debian"
+  packages = ["picom"]
 }

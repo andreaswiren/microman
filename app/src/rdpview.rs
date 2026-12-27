@@ -141,6 +141,10 @@ impl Microman {
         self.live.retain(|(n, _)| *n != tile);
         self.live.push((tile.clone(), cx.new(|cx| Live::remote(link.screen, changed, cx))));
         self.remotes.push(Remote { id: c.id, session: link.session, login, connected: false, question: None, never: false, _listen });
+        // Dropped into the workspace, it already has its place there.
+        if self.tiles.own.as_ref().is_some_and(|t| t.names().contains(&tile)) {
+            return self.add_tile(&tile, window, cx);
+        }
         self.open_tiles(vec![tile], cx);
     }
 

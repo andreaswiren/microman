@@ -9,6 +9,10 @@
 
 Open **Networks**, **Activity** and choose **Blocked**. With the Limited network, addresses on your local network are always blocked.
 
+## The mouse does not work in ReactOS or an old Windows
+
+Shut the VM down and start it again. {app} then gives it a mouse and network card that older systems know.
+
 ## An app will not install
 
 Update the VM first, then try again.

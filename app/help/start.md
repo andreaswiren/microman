@@ -6,6 +6,10 @@
 
 The first time you choose Debian 13, {app} makes it on this PC from Debian's own packages. It needs the internet, about 80 MB of Alpine Linux as a tool, and some minutes. After that, new Debian VMs are ready at once. Install other systems yourself: see **Install from an ISO file**.
 
+While a system is made, **Show output** shows what happens, with the step, the percentage and the time left. A VM that starts shows its console until its desktop is there.
+
+The VM's name is not the user name in it. Two VMs cannot have the same name. To change one, shut the VM down and click the pencil next to its name.
+
 Right-click a VM to start it, back it up, change its network, clone it or delete it.
 
 ## Find and arrange things
@@ -20,19 +24,46 @@ The folder button next to **Folders** makes a folder on the left side. Drag VMs,
 
 ## See what a VM is doing
 
+The bar at the bottom of the window shows the processors, memory and disk of this whole PC.
+
 Open a VM and choose **Performance** for graphs of its processors, memory, disk and each network adapter. Point at a graph to read a value. Pick the last minute, 10 minutes or hour.
 
 ## Give a VM more power
 
-1. Shut down the VM and choose **Hardware** on its page.
+1. Choose **Hardware** on the VM's page.
 2. Pick the number of processors. Type the exact memory and disk size, choose MB, GB or TB, and press Enter or **Save**.
-3. Start it again.
 
+- A ready-made Debian or Alpine gets it while it runs. Only less memory waits for its next start. Shut down other VMs before you change their processors or memory.
+- Memory is added to a running VM in steps of 128 MB. The rest comes at its next start.
 - Leave some memory for Windows. {app} warns you when the running VMs take too much.
 - 1 GB is 1024 MB. You can type decimals, such as 1.5 TB.
 - A Debian VM needs at least 2 GB of memory and a 64 GB disk.
 - A disk can be made larger, not smaller.
 - Remove its network adapter to keep a VM off every network.
+
+## Shut down, reboot or switch off
+
+The buttons are on the VM's page, in its title bar in **Workspace** and in its right-click menu.
+
+- **Shut down** and **Reboot** ask the system in the VM, through the guest agent. Without an agent {app} presses the VM's power button, which not every system answers.
+- **Reset** and **Power off** work at once, also when the VM hangs. What is not saved in it is lost, so {app} asks first.
+
+## Add a hard drive
+
+Open **Hardware**, type a size next to **Another hard drive** and click **Add**. The VM may be running.
+
+- A Debian VM formats it by itself and opens it at `/mnt/drive-2`, and so on. In other systems you format it yourself.
+- The pencil makes a drive larger.
+- Backups hold the added drives, and protecting the VM encrypts them. **Snapshots and clones do not hold them.**
+- The cross removes a drive with everything on it. While a program in the VM uses the drive, it stays.
+- Up to 8 drives. A VM with the virtual hardware for older systems takes fewer, and only while it is shut down.
+
+## Make a disk larger
+
+Type the new size next to **Disk** under **Hardware** and click **Save**. The VM may be running.
+
+- A ready-made Debian or Alpine uses the new space at once, or at its next start.
+- In other systems you enlarge the partition yourself, in Windows with **Disk Management**.
 
 ## Where things are kept
 
@@ -46,6 +77,7 @@ Open a VM and choose **Performance** for graphs of its processors, memory, disk 
 ## Use several VMs at once
 
 - **Overview** shows every VM. Click a picture to open it large. Select up to six, then click **Open side by side**.
-- **Workspace** shows their screens in one window. Drag the line between two screens to resize them. Drag a title bar onto another screen to swap places.
+- **Workspace** shows their screens in one window. Drag the line between two screens to resize them. Drag a title bar to move a screen.
+- Drag a VM or a remote desktop from the left side into **Workspace**. A marker shows where it lands: at an edge of a screen it goes beside, above or below it, and in the middle it takes its place. A VM that is off is started. **Show in the workspace** in its right-click menu does the same without dragging.
 - Click the arrow button in a title bar to move the screen to its own window. **Put back** returns it.
 - Hiding a screen or closing its window does not shut down the VM.

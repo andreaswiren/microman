@@ -56,6 +56,8 @@ pub struct Machine {
     /// Bytes of its own disk file, and of all its files.
     pub own: u64,
     pub files: u64,
+    /// Its serial port, to read and to type in.
+    pub console: Option<Entity<crate::term::Terminal>>,
     link: Option<Link>,
     /// Told to its process: the keyboard is in the VM.
     focus: bool,
@@ -76,6 +78,7 @@ impl Machine {
             plain: (0, 0),
             own: 0,
             files: 0,
+            console: None,
             link: None,
             focus: false,
         }
@@ -101,6 +104,7 @@ impl Machine {
             _ if !self.running => "Shut down".into(),
             State::Starting => "Starting".into(),
             State::Stopping => "Shutting down".into(),
+            State::Restarting => "Restarting".into(),
             State::Paused => "Paused".into(),
             State::Running if self.status.task.is_empty() => "Running".into(),
             State::Running => self.status.task.clone(),
@@ -209,7 +213,7 @@ fn snapshots_of(place: &Path) -> Vec<(Snapshot, u64)> {
     list(&place.join("snapshots"), "qcow2").into_iter().map(|(n, file, size)| (Snapshot { label: label(&n), file }, size)).collect()
 }
 
-fn backups_of(folder: &Path, name: &str) -> Vec<Backup> {
+pub fn backups_of(folder: &Path, name: &str) -> Vec<Backup> {
     let files = list(folder, "zip").into_iter().filter_map(|(n, file, bytes)| {
         let (time, "") = stamp(n.strip_prefix(name)?.strip_prefix(' ')?)? else { return None };
         Some(Backup { time, bytes, file })
@@ -275,15 +279,26 @@ fn copy_all(from: &Path, to: &Path) -> Result<()> {
 /// Commands that make a VM someone else than what it was copied from. They
 /// count from its next start, because the running desktop knows the old name.
 fn identity(vm: &Vm) -> First {
-    let plain: String = vm.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    // Alpine has no desktop, so its name counts at once.
+    let id = if vm.system == crate::builder::ALPINE { "; hostname -F /etc/hostname" } else { "; rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup; ln -sf /etc/machine-id /var/lib/dbus/machine-id" };
+    let name = hostname(&vm.name);
+    First { run: name.run + id, ..name }
+}
+
+/// Lets go of a VM's folder, so that it can be moved.
+pub fn remove_link(w: &mut Work) {
+    w.held = None;
+}
+
+/// The name that the system in a VM calls itself, from its next start.
+pub fn hostname(name: &str) -> First {
+    let plain: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let plain = plain.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
     let host = if plain.is_empty() { "vm".to_owned() } else { plain.chars().take(60).collect() };
-    // Alpine has no desktop, so its name counts at once.
-    let id = if vm.system == crate::builder::ALPINE { format!("; hostname {host}") } else { "; rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup; ln -sf /etc/machine-id /var/lib/dbus/machine-id".to_owned() };
     First {
         root: true,
         run: format!(
-            "echo {host} > /etc/hostname; sed -i '/^127.0.1.1/d' /etc/hosts; echo '127.0.1.1 {host}' >> /etc/hosts{id}"
+            "echo {host} > /etc/hostname; sed -i '/^127.0.1.1/d' /etc/hosts; echo '127.0.1.1 {host}' >> /etc/hosts"
         ),
     }
 }
@@ -343,7 +358,7 @@ impl Microman {
         cx.notify();
     }
 
-    fn at(&self, name: &str) -> Option<usize> {
+    pub fn at(&self, name: &str) -> Option<usize> {
         self.machines.iter().position(|m| m.vm.name == name)
     }
 
@@ -386,20 +401,24 @@ impl Microman {
         let place = self.place(&self.machines[i].vm);
         let snapshots = snapshots_of(&place);
         let backups = backups_of(&self.settings.backup_folder, name);
-        let files = || std::iter::once(place.join("disk.qcow2")).chain(snapshots.iter().map(|(s, _)| s.file.clone())).filter(|f| f.exists());
+        let files = || std::iter::once(place.join("disk.qcow2")).chain(crate::drives::files(&place)).chain(snapshots.iter().map(|(s, _)| s.file.clone())).filter(|f| f.exists());
         // Looks at the files themselves, not at what the settings say.
         let plain = files().filter(|f| !crate::disk::is_encrypted(f).unwrap_or(false)).count();
         let plain = (plain + crate::tpm::files(&place).iter().filter(|f| crate::tpm::is_plain(f)).count(), files().count() + crate::tpm::files(&place).len());
         let m = &mut self.machines[i];
         m.plain = plain;
         m.own = place.join("disk.qcow2").metadata().map_or(0, |d| d.len());
-        m.files = m.own + snapshots.iter().map(|(_, size)| size).sum::<u64>();
+        m.files = m.own + crate::drives::files(&place).iter().filter_map(|f| f.metadata().ok()).map(|f| f.len()).sum::<u64>() + snapshots.iter().map(|(_, size)| size).sum::<u64>();
         m.snapshots = snapshots.into_iter().map(|(s, _)| s).collect();
         m.backups = backups;
         if m.busy.is_empty()
             && let Ok(mut saved) = Saved::load(&place)
         {
             (saved.vm.name, saved.vm.folder) = (m.saved.vm.name.clone(), m.saved.vm.folder.clone());
+            // Its process may have made the disk larger.
+            if m.vm.disk == m.saved.vm.disk {
+                m.vm.disk = saved.vm.disk;
+            }
             m.saved = saved;
         }
     }
@@ -549,7 +568,12 @@ impl Microman {
         self.live.push((name.to_owned(), cx.new(|cx| Live::new(screen, cx))));
         let link = Link { to: stream, next: Default::default() };
         link.send(json!({ "op": "watch" }));
+        let log = self.place(&self.machines[i].vm).join("logs").join("console.log");
+        let line = store::run_folder(&self.place(&self.machines[i].vm)).join("serial.sock");
+        let console = Some(cx.new(|cx| crate::term::Terminal::new(crate::console::follow(log, Some(line)), cx)));
+        self.tiles.console.retain(|(n, _)| n != name);
         let m = &mut self.machines[i];
+        m.console = console;
         (m.running, m.link, m.focus) = (true, Some(link), false);
         let name = name.to_owned();
         cx.spawn(async move |this, cx| {
@@ -587,7 +611,7 @@ impl Microman {
     fn gone(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(i) = self.at(name) else { return };
         let m = &mut self.machines[i];
-        (m.running, m.link, m.focus, m.status) = (false, None, false, Status::default());
+        (m.running, m.link, m.focus, m.status, m.console) = (false, None, false, Status::default(), None);
         self.live.retain(|(n, _)| n != name);
         self.histories.remove(name);
         self.picked.retain(|n| n != name);
@@ -1007,7 +1031,13 @@ impl Microman {
         }, |this, name, result, cx| {
             if result.is_ok() {
                 // What was installed after the snapshot has to be checked again.
-                this.adjust(name, cx, |s| (s.synced, s.given.unsure) = (None, true));
+                this.adjust(name, cx, |s| {
+                    (s.synced, s.given.unsure) = (None, true);
+                    // The system may be from before it knew of its other drives.
+                    if !s.vm.is_iso() {
+                        s.first.extend(s.drives.iter().map(|d| crate::drives::mount(d, false)));
+                    }
+                });
                 this.say(format!("{name} is back as it was"), cx);
             }
         });

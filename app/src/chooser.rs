@@ -18,8 +18,6 @@ use crate::look::row;
 use crate::{Microman, Page, icon, icons, note, option, seen, store};
 
 const ROW: f32 = 52.;
-/// So many changes are named below the list. The rest is a click away.
-const NAMED: usize = 12;
 
 /// Which of the apps are listed.
 #[derive(Clone, Copy, PartialEq)]
@@ -36,6 +34,9 @@ pub struct Apps {
     pub category: String,
     pub form: Option<Form>,
     show: Show,
+    /// What was chosen when the list was opened, which is at its top. A click
+    /// moves nothing.
+    front: std::cell::RefCell<Option<Vec<String>>>,
     /// The app that the arrow keys are at.
     at: String,
     /// The app whose details are beside the list.
@@ -90,11 +91,12 @@ impl Apps {
             }
             cx.notify();
         });
-        (Apps { search, category: String::new(), form: None, show: Show::All, at: String::new(), about: String::new(), scroll: UniformListScrollHandle::new(), stale: false }, follow)
+        (Apps { search, category: String::new(), form: None, show: Show::All, front: Default::default(), at: String::new(), about: String::new(), scroll: UniformListScrollHandle::new(), stale: false }, follow)
     }
 
     fn top(&mut self) {
         self.at.clear();
+        self.front.take();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
@@ -173,7 +175,7 @@ impl Microman {
 
     /// Whether an app belongs in the list, whatever its category.
     fn listed(&self, app: &Known, pick: Option<&Pick>, skip: &[String]) -> bool {
-        if skip.contains(&app.id) || pick.is_some_and(|p| p.windows && crate::guide::winget_id(&app.id).is_none()) {
+        if skip.contains(&app.id) || pick.is_some_and(|p| p.windows && crate::guide::windows_command(&[&app.id]).is_none()) {
             return false;
         }
         let state = pick.map_or(State::Out, |p| p.state(&app.id));
@@ -242,14 +244,21 @@ impl Microman {
         let typed = self.typed_in_apps(cx);
         let (quiet, slim) = (t.muted_foreground, self.slim);
         let mut shown: Vec<_> = self.library.apps.iter().filter(|a| self.listed(a, pick.as_ref(), skip) && (self.apps.category.is_empty() || a.category == self.apps.category)).filter_map(|a| Some((rank(a, &typed)?, a))).collect();
-        shown.sort_by_cached_key(|(rank, a)| (*rank, a.name.to_lowercase()));
+        let mut front = self.apps.front.borrow_mut();
+        let front = front.get_or_insert_with(|| pick.as_ref().map(|p| self.library.apps.iter().filter(|a| p.state(&a.id) != State::Out).map(|a| a.id.clone()).collect()).unwrap_or_default());
+        shown.sort_by_cached_key(|(rank, a)| (*rank, typed.trim().is_empty() && !front.contains(&a.id), a.name.to_lowercase()));
         let all = self.library.apps.iter().filter(|a| self.listed(a, pick.as_ref(), skip)).count();
         let rows: Rc<Vec<(String, Option<State>)>> = Rc::new(shown.iter().map(|(_, a)| (a.id.clone(), pick.as_ref().map(|p| p.state(&a.id)))).collect());
         let count = rows.len();
         let three_d = pick.as_ref().and_then(|p| self.app_3d(p, cx));
         let height = (self.high - less - if three_d.is_some() { 80. } else { 0. }).clamp(240., 1400.);
 
-        let changes = pick.as_ref().map_or(0, |p| self.library.apps.iter().filter(|a| matches!(p.state(&a.id), State::Coming | State::Going)).count());
+        let stand = |state| pick.as_ref().map_or(0, |p| self.library.apps.iter().filter(|a| p.state(&a.id) == state).count());
+        let (coming, going) = (stand(State::Coming), stand(State::Going));
+        let changes = coming + going;
+        let mut told = vec![if count == all { format!("{all} apps") } else { format!("{count} of {all} apps") }];
+        told.extend((coming > 0).then(|| format!("{coming} to install")));
+        told.extend((going > 0).then(|| format!("{going} to remove")));
         let shows = pick.as_ref().map(|p| {
             let all = [("All".to_owned(), Show::All), (format!("Chosen {}", p.chosen.len()), Show::Chosen), (format!("Changes {changes}"), Show::Changes)];
             let all = all.into_iter().filter(|(_, s)| *s != Show::Changes || !p.had.is_empty()).map(|(name, show)| {
@@ -288,7 +297,6 @@ impl Microman {
         // On the page Apps they are in the menu beside it.
         let beside = (pick.is_some() && !slim).then(|| v_flex().id("categories").w(px(190.)).h(px(height)).flex_none().gap_0p5().overflow_y_scroll().children(self.category_rows(pick.as_ref(), skip, cx)));
         let about = pick.as_ref().and_then(|p| self.library.app(&self.apps.about).map(|a| self.app_about(a, p, height, cx)));
-        let tray = pick.as_ref().filter(|_| changes > 0).map(|p| self.app_changes(p, changes, cx));
         v_flex()
             .gap_3()
             .text_sm()
@@ -321,10 +329,9 @@ impl Microman {
                     .when(slim, |d| d.child(self.category_button(pick.as_ref(), skip, cx)))
                     .child(div().w(px(if slim { 220. } else { 320. })).child(Input::new(&self.apps.search).cleanable(true).prefix(icon("search").size_4().text_color(quiet))))
                     .children(shows)
-                    .child(note(if count == all { format!("{all} apps") } else { format!("{count} of {all} apps") }, &t)),
+                    .child(note(told.join(", "), &t)),
             )
             .child(h_flex().items_start().gap_4().children(beside).child(list).children(about))
-            .children(tray)
             .children(three_d)
     }
 
@@ -371,8 +378,8 @@ impl Microman {
         let narrow = slim || !self.apps.about.is_empty();
         let word = match state {
             Some(State::Has) => Some(("Installed", quiet)),
-            Some(State::Coming) => Some(("Install", t.primary)),
-            Some(State::Going) => Some(("Remove", t.danger)),
+            Some(State::Coming) => Some(("To install", t.primary)),
+            Some(State::Going) => Some(("To remove", t.danger)),
             _ => None,
         };
         let line = h_flex()
@@ -401,7 +408,7 @@ impl Microman {
             )
             .when(!narrow, |d| d.child(div().w(px(150.)).flex_none().truncate().text_color(quiet).child(a.category.clone())));
         let line = if state.is_some() {
-            line.child(div().w(px(64.)).flex_none().text_xs().children(word.map(|(word, color)| div().text_color(color).child(word)))).child(
+            line.child(div().w(px(76.)).flex_none().text_xs().children(word.map(|(word, color)| div().relative().children(seen(format!("{word} {}", a.name))).text_color(color).child(word)))).child(
                 Button::new(SharedString::from(format!("about-{id}"))).icon(icon("info")).xsmall().ghost().tooltip("Details").accessibility_label(format!("About {}", a.name)).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.apps.about = if this.apps.about == info { String::new() } else { info.clone() };
@@ -429,7 +436,7 @@ impl Microman {
         let fact = |name: &'static str, text: String| v_flex().child(div().text_xs().text_color(quiet).child(name)).child(div().child(text));
         let mut facts = vec![];
         if pick.windows {
-            facts.push(fact("Comes from", format!("winget, {}", entry["winget"].as_str().unwrap_or_default())));
+            facts.push(fact("Comes from", entry["winget"].as_str().map_or_else(|| "Its maker's own script".to_owned(), |id| format!("winget, {id}"))));
         } else {
             facts.push(fact("Comes from", app.source.clone()));
             facts.push(fact("Updates", if app.packages.is_empty() && !entry["release"].is_object() { "By itself" } else { "Together with the system" }.into()));
@@ -474,42 +481,6 @@ impl Microman {
                     .child(Button::new("about-tick").label(if on { "Remove" } else { "Choose" }).small().accessibility_label(if on { "Do not have this app" } else { "Choose this app" }).on_click(cx.listener(move |this, _, _, cx| toggle(this, &id, cx))))
                     .child(Button::new("about-more").label("More").small().ghost().accessibility_label("Open the app's page").on_click(cx.listener(move |this, _, _, cx| this.app_clicked(&open, None, cx)))),
             )
-    }
-
-    /// What was changed, each with a way back.
-    fn app_changes(&self, pick: &Pick, count: usize, cx: &mut Context<Self>) -> Div {
-        let t = cx.theme().clone();
-        let mut changed: Vec<_> = self.library.apps.iter().map(|a| (pick.state(&a.id), a)).filter(|(s, _)| matches!(s, State::Coming | State::Going)).collect();
-        changed.sort_by_cached_key(|(s, a)| (*s == State::Going, a.name.to_lowercase()));
-        let chips: Vec<_> = changed.iter().take(NAMED).map(|(state, a)| {
-            let coming = *state == State::Coming;
-            let (toggle, id) = (pick.toggle.clone(), a.id.clone());
-            h_flex()
-                .h(px(28.))
-                .pl_2()
-                .pr_1()
-                .gap_1p5()
-                .rounded(t.radius)
-                .border_1()
-                .border_color(t.border)
-                .child(icon(if coming { "plus" } else { "minus" }).size_3().text_color(if coming { t.primary } else { t.danger }))
-                .child(a.name.clone())
-                .child(Button::new(SharedString::from(format!("undo-{id}"))).icon(icon("x")).xsmall().ghost().accessibility_label(format!("Undo {}", a.name)).on_click(cx.listener(move |this, _, _, cx| toggle(this, &id, cx))))
-        }).collect();
-        let (coming, going) = (changed.iter().filter(|(s, _)| *s == State::Coming).count(), changed.iter().filter(|(s, _)| *s == State::Going).count());
-        let title = match (coming, going) {
-            (n, 0) => format!("{n} to install"),
-            (0, n) => format!("{n} to remove"),
-            (n, m) => format!("{n} to install, {m} to remove"),
-        };
-        h_flex().flex_wrap().gap_2().child(div().font_weight(FontWeight::MEDIUM).child(title)).children(chips).when(count > NAMED, |d| {
-            let to = if pick.had.is_empty() { Show::Chosen } else { Show::Changes };
-            d.child(Button::new("more-changes").label(format!("and {} more", count - NAMED)).small().ghost().on_click(cx.listener(move |this, _, _, cx| {
-                this.apps.show = to;
-                this.apps.top();
-                cx.notify();
-            })))
-        })
     }
 }
 

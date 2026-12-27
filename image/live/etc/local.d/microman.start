@@ -23,7 +23,7 @@ echo "nameserver $GATEWAY" > /etc/resolv.conf
 VERSION=$(cut -d. -f1,2 /etc/alpine-release)
 printf '%s\n' "$SERVER/v$VERSION/main" "$SERVER/v$VERSION/community" > /etc/apk/repositories
 echo "== Fetching tools"
-apk add --quiet --no-progress --no-cache bash sfdisk e2fsprogs blkid $TOOLS
+apk add --no-progress --no-cache bash sfdisk e2fsprogs blkid $TOOLS
 sleep 0.1
 export DISK=/dev/vda SRC=/usr/share/microman VERSION
 bash "$SRC/$WHAT/build.sh"

@@ -15,7 +15,21 @@ pub fn card(title: impl Into<SharedString>, t: &Theme, rows: Vec<Div>) -> Div {
     v_flex()
         .gap_2()
         .when(!title.is_empty(), |d| d.child(div().pl_1().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.muted_foreground).child(title)))
-        .child(v_flex().rounded(t.radius_lg).border_1().border_color(t.border).bg(t.muted).overflow_hidden().children(rows))
+        .child(v_flex().flex_grow(1.).rounded(t.radius_lg).border_1().border_color(t.border).bg(t.muted).overflow_hidden().children(rows))
+}
+
+/// Two columns of cards that start and end at the same height.
+pub fn pair(left: Vec<Div>, right: Vec<Div>) -> Div {
+    let column = |mut cards: Vec<Div>| {
+        let last = cards.pop().map(|c| c.flex_grow(1.));
+        v_flex().flex_1().min_w_0().gap_6().children(cards).children(last)
+    };
+    div().flex().gap_6().child(column(left)).child(column(right))
+}
+
+/// Where a row's button is, so that the values before it line up.
+pub fn slot(button: Option<impl IntoElement>) -> Div {
+    h_flex().flex_none().w(px(48.)).justify_end().children(button)
 }
 
 /// A text that says more when the mouse is on its icon: "short || long".

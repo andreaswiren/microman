@@ -3,6 +3,7 @@
 //!     backup.json   what it is, with the disk's SHA-256
 //!     vm.json       the VM's settings
 //!     disk.qcow2    the whole disk, compressed, and encrypted if the VM is
+//!     drive-2.qcow2 and so on: its other hard drives, the same way
 //!     vault.json    what opens an encrypted disk
 //!     tpm.bin       what its TPM remembers, encrypted if the VM is
 //!     uefi.json     what its UEFI firmware remembers
@@ -32,6 +33,9 @@ pub struct Info {
     /// The version that made it.
     pub app: String,
     pub disk_sha256: String,
+    /// File name and SHA-256 of its other hard drives.
+    #[serde(default)]
+    pub drives: Vec<(String, String)>,
 }
 
 fn copy(mut from: impl Read, mut to: impl Write) -> Result<String> {
@@ -72,6 +76,16 @@ pub fn create(tool: Tool, vm: &Path, name: &str, folder: &Path) -> Result<PathBu
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
     zip.start_file("disk.qcow2", stored)?;
     let disk_sha256 = copy(File::open(&disk.0)?, &mut zip)?;
+    let mut drives = vec![];
+    for file in crate::drives::files(vm) {
+        let name = file.file_name().context("no name")?.to_string_lossy().into_owned();
+        // One at a time, so that only one needs room besides the backup.
+        let packed = Unfinished(target.with_extension("drive.part"));
+        tool.pack(&file, &packed.0)?;
+        zip.start_file(&name, stored)?;
+        let sum = copy(File::open(&packed.0)?, &mut zip)?;
+        drives.push((name, sum));
+    }
     zip.start_file("vm.json", stored)?;
     zip.write_all(&fs::read(vm.join("vm.json"))?)?;
     if tool.key.is_some() {
@@ -90,6 +104,7 @@ pub fn create(tool: Tool, vm: &Path, name: &str, folder: &Path) -> Result<PathBu
         created: now.to_rfc3339(),
         app: env!("CARGO_PKG_VERSION").to_owned(),
         disk_sha256,
+        drives,
     };
     zip.start_file("backup.json", stored)?;
     zip.write_all(&serde_json::to_vec_pretty(&info)?)?;
@@ -101,19 +116,30 @@ pub fn create(tool: Tool, vm: &Path, name: &str, folder: &Path) -> Result<PathBu
 
 /// Reads and checks a backup without unpacking it.
 pub fn read(file: &Path) -> Result<Info> {
-    unpack(file, std::io::sink())
+    unpack(file, None)
 }
 
-fn unpack(file: &Path, disk: impl Write) -> Result<Info> {
+/// Checks everything, and writes the disks to a folder if there is one.
+fn unpack(file: &Path, to: Option<&Path>) -> Result<Info> {
     let mut zip = ZipArchive::new(File::open(file)?).context(concat!("this is not a ", env!("BRAND_NAME"), " backup, or it is damaged"))?;
     let entry = zip.by_name("backup.json").context(concat!("this is not a ", env!("BRAND_NAME"), " backup"))?;
     let info: Info = serde_json::from_reader(entry.take(1 << 20))?;
     if info.format != 1 {
         bail!("this backup was made by a newer version of {}", crate::brand::NAME);
     }
-    let sum = copy(zip.by_name("disk.qcow2")?, disk).context("this backup is damaged")?;
-    if sum != info.disk_sha256 {
-        bail!("this backup is damaged");
+    let disk = ("disk.qcow2".to_owned(), info.disk_sha256.clone());
+    for (name, right) in std::iter::once(&disk).chain(&info.drives) {
+        // The name comes from the file, and becomes a path.
+        if name != "disk.qcow2" && !crate::drives::is_drive(name) {
+            bail!("this backup is damaged");
+        }
+        let out: Box<dyn Write> = match to {
+            Some(folder) => Box::new(File::create(folder.join(name))?),
+            None => Box::new(std::io::sink()),
+        };
+        if copy(zip.by_name(name)?, out).context("this backup is damaged")? != *right {
+            bail!("this backup is damaged");
+        }
     }
     Ok(info)
 }
@@ -126,7 +152,7 @@ pub fn restore(file: &Path, vm: &Path) -> Result<Info> {
     let part = vm.with_extension("restoring");
     fs::create_dir(&part)?;
     let result = (|| {
-        let info = unpack(file, File::create(part.join("disk.qcow2"))?)?;
+        let info = unpack(file, Some(&part))?;
         let mut zip = ZipArchive::new(File::open(file)?)?;
         for name in ["vm.json", VAULT] {
             if name == VAULT && !crate::disk::is_encrypted(&part.join("disk.qcow2"))? {

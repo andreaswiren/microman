@@ -4,7 +4,7 @@ Protecting a VM locks it in {app} and encrypts its disk. Only your passkey, PIN 
 
 1. Shut the VM down and open its page.
 2. Click **Protect with a passkey** and follow the Windows dialog. It asks twice: once to make the passkey and once to try it. You can use Windows Hello, a security key or a phone. Older ones cannot open an encrypted disk, and {app} tells you so.
-3. Keep the **recovery key** that is shown: on paper, on a USB stick or in a password manager. It is shown only once.
+3. Keep the **recovery key** that is shown: on paper, on a USB stick or in a password manager. It is shown only once. **Copy** puts it on the clipboard for 30 seconds, and it is not kept in the clipboard's history.
 
 **If you lose your passkey, your PIN and the recovery key, nobody can get the VM back.**
 
