@@ -4,11 +4,16 @@
 Name=nat0
 
 [Network]
-Address=10.77.77.2/24
 Gateway=10.77.77.1
-Address=fd77:77:77::2/64
 Gateway=fd77:77:77::1
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 LLMNR=no
 MulticastDNS=no
+
+[Address]
+Address=10.77.77.2/24
+
+[Address]
+Address=fd77:77:77::2/64
+DuplicateAddressDetection=none

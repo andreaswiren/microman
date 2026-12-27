@@ -10,7 +10,8 @@ CODE = "curl -s -o /dev/null -m 10 -w '%{http_code}' "
 def one():
     own = sorted({a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6) if a[4][0][0] in "23"})
     with Runner(APP, test_system(), name="Six") as vm:
-        time.sleep(2)
+        # The addresses are handed out a moment after the VM first answers.
+        vm.run("for i in $(seq 60); do ip -6 route show default | grep -q . && break; sleep .5; done; sleep 1", 40)
         text = vm.run("ip -br addr show nat0; ip -6 route; cat /etc/resolv.conf")
         check("both addresses", "10.77.77.2/24" in text and "fd77:77:77::2/64" in text and "fe80" not in text, text)
         check("IPv6 internet", vm.run(CODE + "-6 https://ipv6.google.com/") == "200" and vm.run(CODE + "-6 https://deb.debian.org/") == "200")

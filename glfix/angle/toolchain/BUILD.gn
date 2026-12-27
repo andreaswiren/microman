@@ -1,0 +1,98 @@
+config("all") {
+  cflags = [
+    "-O2",
+    "-g0",
+    "-msse4.2",
+    "-fstack-protector-strong",
+    "-fno-strict-aliasing",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-w",
+  ]
+  cflags_cc = [
+    "-std=c++20",
+    "-fno-exceptions",
+    "-fno-rtti",
+  ]
+  defines = [
+    "NDEBUG",
+    "NOMINMAX",
+    "UNICODE",
+    "_UNICODE",
+    "WIN32_LEAN_AND_MEAN",
+    "_FORTIFY_SOURCE=2",
+    "_WIN32_WINNT=0x0A00",
+    "WINVER=0x0A00",
+    "NTDDI_VERSION=0x0A000007",
+  ]
+  ldflags = [
+    # Nothing of the compiler's own is needed beside the finished files.
+    "-static",
+    "-s",
+    "-Wl,--gc-sections",
+    "-Wl,--dynamicbase,--nxcompat,--high-entropy-va",
+    "-Wl,--no-insert-timestamp",
+  ]
+}
+
+toolchain("gcc") {
+  lib_switch = "-l"
+  lib_dir_switch = "-L"
+
+  tool("cc") {
+    depfile = "{{output}}.d"
+    command = "gcc -MMD -MF $depfile {{defines}} {{include_dirs}} {{cflags}} {{cflags_c}} -c {{source}} -o {{output}}"
+    depsformat = "gcc"
+    description = "CC {{output}}"
+    outputs = [ "{{source_out_dir}}/{{target_output_name}}.{{source_name_part}}.o" ]
+  }
+  tool("cxx") {
+    depfile = "{{output}}.d"
+    command = "g++ -MMD -MF $depfile {{defines}} {{include_dirs}} {{cflags}} {{cflags_cc}} -c {{source}} -o {{output}}"
+    depsformat = "gcc"
+    description = "CXX {{output}}"
+    outputs = [ "{{source_out_dir}}/{{target_output_name}}.{{source_name_part}}.o" ]
+  }
+  tool("rc") {
+    command = "windres {{defines}} {{include_dirs}} -i {{source}} -o {{output}}"
+    description = "RC {{output}}"
+    outputs = [ "{{source_out_dir}}/{{target_output_name}}.{{source_name_part}}.res.o" ]
+  }
+  tool("alink") {
+    rspfile = "{{output}}.rsp"
+    rspfile_content = "{{inputs}}"
+    command = "ar rcsD {{output}} @$rspfile"
+    description = "AR {{output}}"
+    outputs = [ "{{target_out_dir}}/{{target_output_name}}{{output_extension}}" ]
+    default_output_extension = ".a"
+    output_prefix = "lib"
+  }
+  tool("solink") {
+    dll = "{{root_out_dir}}/{{target_output_name}}{{output_extension}}"
+    implib = "$dll.a"
+    rspfile = "$dll.rsp"
+    rspfile_content = "-Wl,--start-group {{inputs}} {{solibs}} {{libs}} -Wl,--end-group"
+    command = "g++ -shared -o $dll -Wl,--out-implib,$implib {{ldflags}} @$rspfile"
+    description = "LINK $dll"
+    outputs = [ dll, implib ]
+    link_output = implib
+    depend_output = implib
+    default_output_extension = ".dll"
+  }
+  tool("link") {
+    exe = "{{root_out_dir}}/{{target_output_name}}.exe"
+    rspfile = "$exe.rsp"
+    rspfile_content = "-Wl,--start-group {{inputs}} {{solibs}} {{libs}} -Wl,--end-group"
+    command = "g++ -o $exe {{ldflags}} @$rspfile"
+    description = "LINK $exe"
+    outputs = [ exe ]
+  }
+  tool("stamp") {
+    command = "touch {{output}}"
+    description = "STAMP {{output}}"
+  }
+  tool("copy") {
+    command = "cp -f {{source}} {{output}}"
+    description = "COPY {{output}}"
+  }
+}

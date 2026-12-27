@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.0 (not released yet)
+## 0.1.0 (2026-12-27)
 
 The first release.
 
@@ -27,6 +27,8 @@ The first release.
 
 ### Security
 
+- ANGLE, which a VM's graphics go through, is built from Google's source at the revision that
+  Chrome 156 uses, with only the part that is needed.
 - The VM engine is QEMU 11.2.0 with current graphics libraries, including fixes that no
   release of virglrenderer has yet (CVE-2026-130505, CVE-2026-130506).
 - Video decoding is left out of the engine, and Vulkan is off unless you turn on 3D for a VM.
@@ -38,3 +40,4 @@ The first release.
 - A new VM's desktop could stay black at its first start, because the VM got its name while
   the desktop was starting.
 - The VM could keep the size of a tile after it was opened in its own window.
+- IPv6 in a Debian VM did not work for the first two to three seconds after a start.

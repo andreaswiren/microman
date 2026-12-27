@@ -1,0 +1,28 @@
+# The plain C part of Chromium's zlib, which ANGLE packs its stored shaders with.
+config("zlib_config") {
+  include_dirs = [ "." ]
+}
+
+static_library("zlib") {
+  sources = [
+    "adler32.c",
+    "compress.c",
+    "cpu_features.c",
+    "crc32.c",
+    "deflate.c",
+    "infback.c",
+    "inffast.c",
+    "inflate.c",
+    "inftrees.c",
+    "trees.c",
+    "uncompr.c",
+    "zutil.c",
+  ]
+  defines = [ "ZLIB_IMPLEMENTATION" ]
+  public_configs = [ ":zlib_config" ]
+}
+
+static_library("compression_utils_portable") {
+  sources = [ "google/compression_utils_portable.cc" ]
+  public_deps = [ ":zlib" ]
+}

@@ -39,7 +39,10 @@ def main():
 
     print("== program", flush=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "build/app-target"))
-    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT / "app", check=True, env={**os.environ, "CARGO_TARGET_DIR": str(target), "RUST_MIN_STACK": "134217728"})
+    # The folders of this PC are nobody's business: error messages name them.
+    cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    hide = [f"--remap-path-prefix={Path.home()}=home", f"--remap-path-prefix={ROOT}=microman", f"--remap-path-prefix={cargo}=cargo"]
+    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT / "app", check=True, env={**os.environ, "CARGO_TARGET_DIR": str(target), "RUST_MIN_STACK": "134217728", "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(hide)})
 
     print("== exe and installer", flush=True)
     dist.mkdir(exist_ok=True)
@@ -50,6 +53,10 @@ def main():
     exe = dist / f"{id}.exe"
     pack.main(str(target / "release/microman.exe"), str(engine), str(exe))
     msi.main(exe, dist / f"{id}.msi", folder / "brand.json")
+
+    told = [f.name for f in [target / "release/microman.exe", *(engine / "bin").rglob("*")] if f.is_file() and any(str(Path.home()).replace("\\", way).encode() in f.read_bytes() for way in ("\\", "/"))]
+    if told and not a.trial:
+        sys.exit(f"The folder of the person who built it is named in {', '.join(told)}. Not for release.")
 
     files = [exe, dist / f"{id}.msi"]
     for f in sorted(about.iterdir()):

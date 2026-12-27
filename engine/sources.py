@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 # Parts whose licence does not ask for the source, and that are not changed.
-FREE = {"angle", "edk2", "openssl-in-firmware", "openssl", "libtre", "libsystre", "brotli", "libepoxy", "libffi", "libwinpthread", "p11-kit", "pcre2", "pixman", "zlib", "zstd", "leancrypto", "dtc"}
+FREE = {"angle", "zlib-in-angle", "edk2", "openssl-in-firmware", "openssl", "libtre", "libsystre", "brotli", "libepoxy", "libffi", "libwinpthread", "p11-kit", "pcre2", "pixman", "zlib", "zstd", "leancrypto", "dtc"}
 SEABIOS = "https://gitlab.com/qemu-project/seabios/-/archive/{0}/seabios-{0}.tar.gz"
 
 

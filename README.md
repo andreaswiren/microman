@@ -11,7 +11,7 @@ A VM reaches the internet, but not your local network or your PC.
 You need Windows 11 (64-bit) with **Windows Hypervisor Platform** turned on: search
 for "Turn Windows features on or off" in the Start menu, tick it, and restart.
 
-The first release is not out yet. When it is, get one of these from the [latest release](https://github.com/andreaswiren/microman/releases/latest):
+Get one of these from the [latest release](https://github.com/andreaswiren/microman/releases/latest):
 
 | File | For |
 | --- | --- |

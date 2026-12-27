@@ -336,8 +336,10 @@ class Request:
             # Fixed names, so the firewall can tell the cables from VPN tunnels.
             write(f"{folder}10-nat{n}.link", f"[Match]\nMACAddress={mac}\nDriver=virtio_net\n\n[Link]\nName=nat{n}\n")
             text = f"[Match]\nName=nat{n}\n\n[Link]\nRequiredForOnline={'no' if n else 'yes'}\n\n[Network]\n"
-            text += "".join(f"Address={me}\n" for me, _ in kinds)
             text += "LinkLocalAddressing=no\nIPv6AcceptRA=no\nLLMNR=no\nMulticastDNS=no\n"
+            # The VM is alone on this cable. Looking for others with the same
+            # address would keep IPv6 from working for the first seconds.
+            text += "".join(f"\n[Address]\nAddress={me}\nDuplicateAddressDetection=none\n" for me, _ in kinds)
             for me, gateway in kinds:
                 text += f"\n[Route]\nGateway={gateway}\nMetric={100 + n}\n"
                 if len(adapters) > 1:

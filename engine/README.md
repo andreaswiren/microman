@@ -26,11 +26,13 @@ The firmware is made before the last of these, by `../tpm/build-uefi.py`, in a V
 
 Then the graphics libraries and the licences, where ENGINE is `WORK/stage/bin`:
 
-    python glfix/fetch.py SOME_FOLDER OUT ENGINE   # then copy OUT over ENGINE
+    python glfix/fetch.py WORK_FOLDER OUT ENGINE MSYS2_FOLDER   # then copy OUT over ENGINE
     python engine/licences.py WORK ENGINE
 
-ANGLE, the graphics library, is taken ready-made from Electron's release, which follows
-Chrome's security fixes. Put the checksums of its two files in `components.json`.
+ANGLE, the graphics library, is built from Google's source at the revision that the newest
+Chrome uses, with only its Direct3D 11 part. `../glfix/angle/build.py` names the revision and
+says how to move to a newer one. It needs MSYS2's `gn`, `ninja`, `gcc` and `python` (UCRT64).
+Put the checksums of its two files in `components.json`.
 
 `python engine/sources.py WORK DOWNLOADS microman-engine-sources.zip` collects the source
 code that a release must offer. `python build.py` at the top of the project does the rest.

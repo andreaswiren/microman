@@ -1,21 +1,16 @@
 """Makes the files that the engine needs for fast, safe live screens: ANGLE, and
 the two small libraries that stand in front of ANGLE and pixman.
 
-    python glfix/fetch.py WORK_FOLDER OUT_FOLDER ENGINE_BIN_FOLDER
+    python glfix/fetch.py WORK_FOLDER OUT_FOLDER ENGINE_BIN_FOLDER MSYS2_FOLDER
 
-Copy OUT_FOLDER over the engine's bin folder afterwards.
-
-ANGLE is what a VM's graphics go through, so it must be a current one: holes in
-it are found every month. Google gives it out only inside Chrome. Electron's
-releases have the same files, and follow Chrome's fixes within days. For a new
-one, change VERSION, CHROMIUM (in the release's notes) and SHA256.
+Copy OUT_FOLDER over the engine's bin folder afterwards. ANGLE is built from
+Google's source by angle/build.py, which says how to move to a newer one.
 """
-import hashlib, os, shutil, struct, subprocess, sys, urllib.request, zipfile
+import os, shutil, struct, subprocess, sys
 from pathlib import Path
 
-VERSION, CHROMIUM = "45.8.2", "156.0.8078.159"
-SHA256 = "995589212d0daceb6e37e828dcc565765c343aba9bf2b7acbc4f912c8b1be3b3"  # as GitHub states it
-URL = f"https://github.com/electron/electron/releases/download/v{VERSION}/electron-v{VERSION}-win32-x64.zip"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "angle"))
+import build as angle
 
 
 def exports(file):
@@ -43,22 +38,11 @@ def build(crate, target, name, variable, library, out):
         sys.exit(f"{out} does not offer the same functions as {library}")
 
 
-def main(work, out, engine):
+def main(work, out, engine, msys):
     work, out, engine = Path(work).resolve(), Path(out).resolve(), Path(engine).resolve()
-    shutil.rmtree(work / "files", ignore_errors=True)
-    (work / "files").mkdir(parents=True)
+    angle.main(work, work / "files", msys)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    file = work / URL.rsplit("/", 1)[1]
-    if not file.exists():
-        urllib.request.urlretrieve(URL, file)
-    with open(file, "rb") as f:
-        got = hashlib.file_digest(f, "sha256").hexdigest()
-    if got != SHA256:
-        sys.exit(f"{file} has the wrong checksum: {got}")
-    with zipfile.ZipFile(file) as z:
-        for name in ("libEGL.dll", "libGLESv2.dll"):
-            (work / "files" / name).write_bytes(z.read(name))
     put(work, work / "files", out, engine)
 
 

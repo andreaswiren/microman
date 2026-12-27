@@ -1,0 +1,3 @@
+angle_root = "//"
+angle_has_build = false
+angle_zlib_compression_utils_dir = "//third_party/zlib"

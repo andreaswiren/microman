@@ -1,0 +1,47 @@
+# The rules for building ANGLE with MSYS2's gcc, without Chromium's build folder.
+declare_args() {
+  is_debug = false
+}
+if (target_os == "") {
+  target_os = "win"
+}
+if (target_cpu == "") {
+  target_cpu = "x64"
+}
+if (current_cpu == "") {
+  current_cpu = target_cpu
+}
+if (current_os == "") {
+  current_os = target_os
+}
+
+is_win = true
+is_android = false
+is_apple = false
+is_castos = false
+is_chromeos = false
+is_fuchsia = false
+is_ios = false
+is_linux = false
+is_mac = false
+is_clang = false
+is_component_build = false
+is_official_build = true
+is_cfi = false
+use_cfi_icall = false
+
+set_default_toolchain("//build/toolchain:gcc")
+
+_all = [ "//build/toolchain:all" ]
+set_defaults("source_set") {
+  configs = _all
+}
+set_defaults("static_library") {
+  configs = _all
+}
+set_defaults("shared_library") {
+  configs = _all
+}
+set_defaults("executable") {
+  configs = _all
+}
