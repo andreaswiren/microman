@@ -35,7 +35,7 @@ No system comes with it. At the first start Microman offers to download Alpine L
 ![A running VM with its settings](docs/screenshots/readme-vm.png)
 
 - **Ready-made systems**, made on your PC from their makers' own packages: Debian 13 with LXQt, KDE
-  Plasma or COSMIC, Ubuntu 26.04, CachyOS with KDE Plasma or COSMIC, and Omarchy. With browsers,
+  Plasma or COSMIC, Ubuntu 26.04 with GNOME, CachyOS with KDE Plasma or COSMIC, and Omarchy. With browsers,
   LibreOffice, VS Code and Claude Code, and more apps to choose from.
 - **Windows Server 2025 and 2022**, which install themselves from Microsoft's evaluation.
 - **Changes while a VM runs**: more processors and memory, larger disks, drives in and out.
@@ -62,6 +62,10 @@ No system comes with it. At the first start Microman offers to download Alpine L
   Waydroid, and macOS command-line programs with Darling.
 - **App installs** in Windows VMs with winget.
 
+![Windows Server 2025, which installed itself](docs/screenshots/readme-windows.png)
+
+![The table of what each VM uses](docs/screenshots/readme-table.png)
+
 ![Files of a server next to its terminal](docs/screenshots/readme-ssh.png)
 
 ![What the VMs connected to](docs/screenshots/readme-activity.png)
@@ -70,7 +74,7 @@ No system comes with it. At the first start Microman offers to download Alpine L
 
 - **Windows only.** Linux is possible later and would bring deb and rpm packages.
   macOS is further away.
-- **New.** Version 0.1 has been tested on one PC. Keep backups of what matters.
+- **New.** Version 0.2 has been tested on one PC. Keep backups of what matters.
 - **Not tried yet:** installing real Windows 11 from an ISO file, a real USB device, remote
   desktops on a real Windows server, and files over Windows file sharing.
 - Only the Limited network works. NAT, bridged and private networks can be prepared, but

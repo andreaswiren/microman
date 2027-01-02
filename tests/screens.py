@@ -14,6 +14,34 @@ NAMES = ["PAW contoso", "Development"]
 GPU = "virtio-vga-gl,blob=on,venus=on,hostmem=2G"
 
 
+def full_size(pid, wide, high):
+    """Windows makes a window no larger than the screen. The tests need the same size on every PC."""
+    import ctypes
+    from ctypes import wintypes as w
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    u.SetThreadDpiAwarenessContext.restype, u.SetThreadDpiAwarenessContext.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    before = u.SetThreadDpiAwarenessContext(-4)
+    seen, kind = [], ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+
+    def look(window, _):
+        owner, box = w.DWORD(), w.RECT()
+        u.GetWindowThreadProcessId(w.HWND(window), ctypes.byref(owner))
+        if owner.value == pid and u.IsWindowVisible(w.HWND(window)):
+            u.GetClientRect(w.HWND(window), ctypes.byref(box))
+            seen.append((box.right, box.bottom, window))
+        return True
+
+    u.EnumWindows(kind(look), 0)
+    if seen and (big := max(seen))[1] < high:
+        frame = w.RECT()
+        u.GetWindowRect(w.HWND(big[2]), ctypes.byref(frame))
+        more = frame.right - frame.left - big[0], frame.bottom - frame.top - big[1]
+        # Not moved, not in front, and without asking the window for its limits.
+        u.SetWindowPos(w.HWND(big[2]), None, 0, 0, wide + more[0], high + more[1], 0x0002 | 0x0004 | 0x0010 | 0x0400)
+        time.sleep(0.5)
+    u.SetThreadDpiAwarenessContext(before)
+
+
 class App:
     def __init__(self, exe, vms, shots, size="1500x900", settings=None, args=(), data=None, **more):
         self.data, self.shots = data or tempfile.mkdtemp(), os.path.abspath(shots)
@@ -23,6 +51,7 @@ class App:
                **more}
         self.p = subprocess.Popen([exe, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(self.shots + "/microman.log", "w"), text=True, env=env, encoding="utf-8")
         time.sleep(3)
+        full_size(self.p.pid, *map(int, size.split("x")))
 
     def do(self, *commands, tries=12):
         for i, c in enumerate(commands):

@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 0.2.0 (2027-01-02)
 
 - More ready-made systems: **CachyOS** with KDE Plasma or COSMIC, **Ubuntu 26.04** with GNOME, and
   **Omarchy**. Debian 13 can have the **COSMIC** desktop too.
@@ -17,6 +17,11 @@
   reset or powered off at once.
 - The shared folder said "Key has been revoked" for some files. That is fixed.
 - A VM without a shared folder no longer lists that as a failed service.
+
+### Security
+
+- zbus 6.12.0, which the window uses to talk to a VM's screen, has the fixes for RUSTSEC-2026-0740
+  and RUSTSEC-2026-0752.
 
 ## 0.1.1 (2026-12-27)
 

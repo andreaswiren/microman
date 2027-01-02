@@ -27,6 +27,7 @@ try:
         w.click("Add folder", wait=600), w.do(f'type "{name}"', "wait 200", "key enter", "wait 500")
         w.do(f'drag label:"Go to {vm}" label:"Folder {name}" steps=8 duration=300', "wait 500")
     w.click("Go to Overview", wait=900), picture("overview")
+    w.click("Show as a table", wait=2500), picture("table"), w.click("Show as cards", wait=600)
     w.click("Go to Workspace", wait=4000), picture("workspace")
     w.click("Go to Overview", wait=800), w.click("Go to Development", wait=800), picture("vm")
     w.click("Go to Activity", wait=2500), picture("activity")
